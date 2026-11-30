@@ -1,11 +1,17 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Chantier, Stock, User } from '../types';
+import { Chantier, Stock, User, TypeMouvement } from '../types';
 import { mouvementsApi, stocksApi, chantiersApi, articlesApi, uploadApi } from '../services/api';
-import { Plus, Trash2, Layers, AlertCircle, FileText, ArrowDownCircle, ArrowUpCircle, X, Save, Calendar, Lock, Info } from 'lucide-react';
+import {
+  Plus, Trash2, Layers, AlertCircle, FileText, ArrowDownCircle, ArrowUpCircle, Save, Calendar,
+  Lock, Info, ArrowRight, CheckCircle, Loader
+} from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import SearchableSelectAPI from './SearchableSelectAPI';
 import { useAuth } from '../contexts/AuthContext';
+
+// Code du chantier source des réservations (identique au backend)
+const CODE_CHANTIER_SOURCE = 'O23005';
 
 const generateId = () => Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
 
@@ -17,7 +23,19 @@ interface LigneMouvement {
   prix_unitaire: number;
   unite: string;
   stock_info?: Stock | null;
+  fiche_manquante?: boolean;     // ✅ aucune fiche de stock trouvée sur le chantier concerné
+  verification?: boolean;        // ✅ vérification en cours
+  quantite_originale?: number;   // ✅ édition d'une réservation : qté déjà déduite du stock source
 }
+
+const nouvelleLigne = (): LigneMouvement => ({
+  id: generateId(), quantite: 0, prix_unitaire: 0, unite: 'unité', stock_info: null, fiche_manquante: false
+});
+
+const formatChantier = (c?: Chantier | null) => {
+  if (!c) return '-';
+  return `${c.code} - ${c.nom}${c.client ? ` (${c.client})` : ''}`;
+};
 
 const MouvementGroupe: React.FC = () => {
   const navigate = useNavigate();
@@ -28,12 +46,17 @@ const MouvementGroupe: React.FC = () => {
   const pieceToEdit = searchParams.get('piece');
   const isEditing = !!pieceToEdit;
 
-  // ✅ Chantiers autorisés (Admin et RespStock ont null = tous les chantiers)
+  // ✅ Chantiers autorisés (Admin et RespStock : null = tous les chantiers)
   const chantiersAutorises = useMemo<number[] | null>(() => {
     if (!currentUser) return [];
     if (currentUser.role === 'admin' || currentUser.role === 'RespStock') return null;
     return currentUser.chantiers || [];
   }, [currentUser]);
+
+  const estAutorise = useCallback(
+    (id?: number) => id !== undefined && (chantiersAutorises === null || chantiersAutorises.includes(id)),
+    [chantiersAutorises]
+  );
 
   const [chantiers, setChantiers] = useState<Chantier[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,71 +65,58 @@ const MouvementGroupe: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const [chantierId, setChantierId] = useState<number | undefined>(undefined);
-  const [typeMouvement, setTypeMouvement] = useState<'ENTREE' | 'SORTIE' | 'RESERVATION'>('ENTREE');
+  const [typeMouvement, setTypeMouvement] = useState<TypeMouvement>('ENTREE');
+  const [chantierDepartId, setChantierDepartId] = useState<number | undefined>(undefined);
+  const [chantierArriveeId, setChantierArriveeId] = useState<number | undefined>(undefined);
 
   const [dateMouvement, setDateMouvement] = useState(new Date().toISOString().split('T')[0]);
   const [numeroPiece, setNumeroPiece] = useState(pieceToEdit || '');
   const [fichierPj, setFichierPj] = useState<string | undefined>(undefined);
   const [commentaire, setCommentaire] = useState('');
   const [uploadingPj, setUploadingPj] = useState(false);
-  const pjInputRef = React.useRef<HTMLInputElement>(null);
+  const pjInputRef = useRef<HTMLInputElement>(null);
 
-  const [lignes, setLignes] = useState<LigneMouvement[]>([{
-    id: generateId(), quantite: 0, prix_unitaire: 0, unite: 'unité', stock_info: null
-  }]);
+  const [lignes, setLignes] = useState<LigneMouvement[]>([nouvelleLigne()]);
+  const lignesRef = useRef<LigneMouvement[]>(lignes);
+  useEffect(() => { lignesRef.current = lignes; }, [lignes]);
 
-  useEffect(() => { loadChantiers(); }, []);
+  // ==================================================================
+  // CHANTIERS DÉRIVÉS
+  // ==================================================================
 
-  useEffect(() => {
-    if (isEditing && pieceToEdit && !loading) {
-      const loadEditData = async () => {
-        try {
-          setLoadingEdit(true);
-          const mvts = await mouvementsApi.getByPiece(pieceToEdit);
-          if (mvts.length > 0) {
-            const first = mvts[0];
-            setDateMouvement(first.date);
-            setNumeroPiece(first.numero_bs_br_cj);
-            setTypeMouvement(first.type_mouvement);
-            setChantierId(first.chantier_id);
-            setCommentaire(first.commentaire || '');
-            setFichierPj(first.fichier_pj || undefined);
+  const chantierSource = useMemo(() => chantiers.find(c => c.code === CODE_CHANTIER_SOURCE), [chantiers]);
 
-            const loadedLignes: LigneMouvement[] = await Promise.all(mvts.map(async (m, idx) => {
-              let stockInfo = null;
-              try {
-                if (first.chantier_id) {
-                  stockInfo = await stocksApi.find(first.chantier_id, m.article_id);
-                }
-              } catch (e) { }
+  // Chantier "opérationnel" envoyé comme chantier_id (logique de calcul inchangée)
+  //  - ENTREE      : chantier d'arrivée
+  //  - SORTIE      : chantier de départ
+  //  - RESERVATION : chantier bénéficiaire (= arrivée)
+  const chantierOperationId = typeMouvement === 'SORTIE' ? chantierDepartId : chantierArriveeId;
 
-              return {
-                id: `edit-${idx}-${Date.now()}`,
-                article_id: m.article_id,
-                stock_id: m.stock_id,
-                quantite: m.entree || m.sortie || 0,
-                prix_unitaire: m.prix_unitaire || 0,
-                unite: m.article?.unite_mesure || 'unité',
-                stock_info: stockInfo
-              };
-            }));
-            setLignes(loadedLignes);
-          }
-        } catch (err) {
-          setError("Impossible de charger les mouvements existants.");
-        } finally {
-          setLoadingEdit(false);
-        }
-      };
-      loadEditData();
-    }
-  }, [isEditing, pieceToEdit, loading]);
+  // Chantier dont on consulte la fiche de stock
+  //  - ENTREE      : arrivée (vérifier que la fiche existe)
+  //  - SORTIE      : départ (afficher le disponible)
+  //  - RESERVATION : chantier source O23005
+  const chantierStockId = typeMouvement === 'ENTREE'
+    ? chantierArriveeId
+    : typeMouvement === 'SORTIE'
+      ? chantierDepartId
+      : chantierSource?.id;
+
+  const chantierDepartAffiche = typeMouvement === 'RESERVATION'
+    ? chantierSource
+    : chantiers.find(c => c.id === chantierDepartId);
+  const chantierArriveeAffiche = chantiers.find(c => c.id === chantierArriveeId);
+  const chantierStockAffiche = chantiers.find(c => c.id === chantierStockId);
+
+  // ==================================================================
+  // CHARGEMENT
+  // ==================================================================
 
   const loadChantiers = async () => {
     try {
       setLoading(true);
-      const chantiersData = await chantiersApi.getAll({ per_page: 1000 });
+      // tous=1 : liste complète pour le chantier non opérationnel et pour trouver O23005
+      const chantiersData = await chantiersApi.getAll({ per_page: 1000, tous: true });
       let chantiersArray: Chantier[] = [];
       if (Array.isArray(chantiersData)) chantiersArray = chantiersData;
       else if (chantiersData && typeof chantiersData === 'object') chantiersArray = (chantiersData as any).chantiers || [];
@@ -115,6 +125,102 @@ const MouvementGroupe: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Erreur chargement');
     } finally { setLoading(false); }
   };
+
+  useEffect(() => { loadChantiers(); }, []);
+
+  // Récupère la fiche de stock (chantier, article) — null si inexistante
+  const chargerFicheStock = async (chantierId: number | undefined, articleId: number): Promise<Partial<LigneMouvement>> => {
+    if (!chantierId) return { stock_id: undefined, stock_info: null, fiche_manquante: false };
+    try {
+      const stock = await stocksApi.find(chantierId, articleId);
+      return { stock_id: stock.id, stock_info: stock, fiche_manquante: false };
+    } catch {
+      return { stock_id: undefined, stock_info: null, fiche_manquante: true };
+    }
+  };
+
+  // Mode édition : charger la pièce existante
+  useEffect(() => {
+    if (!(isEditing && pieceToEdit && !loading)) return;
+    const loadEditData = async () => {
+      try {
+        setLoadingEdit(true);
+        const mvts = await mouvementsApi.getByPiece(pieceToEdit);
+        const brouillons = mvts.filter(m => m.statut_validation === 'Brouillon');
+        const source = brouillons.length > 0 ? brouillons : mvts;
+        if (source.length === 0) return;
+
+        const first = source[0];
+        const type = first.type_mouvement;
+        const depart = first.chantier_depart_id ?? (type === 'SORTIE' ? first.chantier_id : undefined) ?? undefined;
+        const arrivee = first.chantier_arrivee_id ?? (type !== 'SORTIE' ? first.chantier_id : undefined) ?? undefined;
+
+        setDateMouvement(first.date);
+        setNumeroPiece(first.numero_bs_br_cj);
+        setTypeMouvement(type);
+        setChantierDepartId(type === 'RESERVATION' ? undefined : depart);
+        setChantierArriveeId(arrivee);
+        setCommentaire(first.commentaire || '');
+        setFichierPj(first.fichier_pj || undefined);
+
+        const sourceId = chantiers.find(c => c.code === CODE_CHANTIER_SOURCE)?.id;
+        const stockChantier = type === 'ENTREE' ? arrivee : type === 'SORTIE' ? depart : sourceId;
+
+        const loadedLignes: LigneMouvement[] = await Promise.all(source.map(async (m, idx) => {
+          const info = await chargerFicheStock(stockChantier, m.article_id);
+          const quantite = m.entree || m.sortie || 0;
+          return {
+            id: `edit-${idx}-${Date.now()}`,
+            article_id: m.article_id,
+            quantite,
+            prix_unitaire: m.prix_unitaire || 0,
+            unite: m.article?.unite_mesure || 'unité',
+            ...info,
+            stock_id: info.stock_id ?? m.stock_id,
+            quantite_originale: type === 'RESERVATION' ? quantite : undefined,
+          };
+        }));
+        setLignes(loadedLignes.length > 0 ? loadedLignes : [nouvelleLigne()]);
+      } catch (err) {
+        setError('Impossible de charger les mouvements existants.');
+      } finally {
+        setLoadingEdit(false);
+      }
+    };
+    loadEditData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditing, pieceToEdit, loading]);
+
+  // ✅ Quand le chantier de stock change (départ pour SORTIE, arrivée pour ENTREE),
+  //    on re-vérifie les fiches des lignes déjà saisies
+  const verifSeq = useRef(0);
+  useEffect(() => {
+    if (loading || loadingEdit) return;
+    const lignesAvecArticle = lignesRef.current.filter(l => l.article_id);
+    if (lignesAvecArticle.length === 0) return;
+
+    const seq = ++verifSeq.current;
+    setLignes(prev => prev.map(l => l.article_id ? { ...l, verification: true } : l));
+
+    (async () => {
+      const resultats: Record<string, Partial<LigneMouvement>> = {};
+      await Promise.all(lignesAvecArticle.map(async l => {
+        resultats[l.id] = await chargerFicheStock(chantierStockId, l.article_id!);
+      }));
+      if (seq !== verifSeq.current) return; // réponse obsolète
+      setLignes(prev => prev.map(l => {
+        const r = resultats[l.id];
+        if (!r) return l;
+        const prix = typeMouvement === 'ENTREE' ? l.prix_unitaire : (r.stock_info?.article?.cout || 0);
+        return { ...l, ...r, prix_unitaire: prix, verification: false };
+      }));
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chantierStockId]);
+
+  // ==================================================================
+  // HANDLERS EN-TÊTE
+  // ==================================================================
 
   const handlePjUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -129,110 +235,118 @@ const MouvementGroupe: React.FC = () => {
     } finally { setUploadingPj(false); }
   };
 
-  const addLigne = () => {
-    setLignes([...lignes, { id: generateId(), quantite: 0, prix_unitaire: 0, unite: 'unité', stock_info: null }]);
+  const handleTypeChange = (t: TypeMouvement) => {
+    if (t === typeMouvement || isEditing) return;
+    setError(null);
+    setTypeMouvement(t);
+    setLignes([nouvelleLigne()]); // les articles proposés dépendent du type
+
+    if (t === 'SORTIE') {
+      if (!estAutorise(chantierDepartId)) setChantierDepartId(undefined);
+    } else {
+      if (!estAutorise(chantierArriveeId)) setChantierArriveeId(undefined);
+    }
+    if (t === 'RESERVATION') {
+      setChantierDepartId(undefined);
+      if (chantierArriveeId !== undefined && chantierArriveeId === chantierSource?.id) setChantierArriveeId(undefined);
+    }
   };
+
+  const handleDepartChange = (v: number | string | undefined) => {
+    const id = v === undefined || v === '' ? undefined : Number(v);
+    setChantierDepartId(id);
+    if (id !== undefined && id === chantierArriveeId) setChantierArriveeId(undefined);
+  };
+
+  const handleArriveeChange = (v: number | string | undefined) => {
+    const id = v === undefined || v === '' ? undefined : Number(v);
+    setChantierArriveeId(id);
+    if (id !== undefined && id === chantierDepartId) setChantierDepartId(undefined);
+  };
+
+  // ==================================================================
+  // HANDLERS LIGNES
+  // ==================================================================
+
+  const addLigne = () => setLignes(prev => [...prev, nouvelleLigne()]);
 
   const removeLigne = (id: string) => {
     if (lignes.length === 1) { setError('Il doit y avoir au moins une ligne'); return; }
-    setLignes(lignes.filter(l => l.id !== id));
+    setLignes(prev => prev.filter(l => l.id !== id));
   };
 
+  // ✅ mise à jour fonctionnelle (évite d'écraser d'autres lignes après un await)
   const updateLigne = (id: string, updates: Partial<LigneMouvement>) => {
-    setLignes(lignes.map(l => l.id === id ? { ...l, ...updates } : l));
+    setLignes(prev => prev.map(l => l.id === id ? { ...l, ...updates } : l));
   };
 
-  const handleArticleChange = async (ligneId: string, articleId: number) => {
-    if (!chantierId && typeMouvement !== 'RESERVATION') {
-      setError("Veuillez d'abord sélectionner un chantier dans les informations de la pièce.");
+  const handleArticleChange = async (ligneId: string, articleId: number | undefined) => {
+    if (!articleId) {
+      updateLigne(ligneId, { article_id: undefined, stock_id: undefined, stock_info: null, fiche_manquante: false });
+      return;
+    }
+    if (!chantierStockId) {
+      setError(typeMouvement === 'ENTREE'
+        ? "Veuillez d'abord sélectionner l'arrivée."
+        : typeMouvement === 'SORTIE'
+          ? "Veuillez d'abord sélectionner le départ."
+          : `Le chantier source ${CODE_CHANTIER_SOURCE} est introuvable.`);
       return;
     }
 
+    setError(null);
+    updateLigne(ligneId, { article_id: articleId, verification: true, stock_info: null, fiche_manquante: false });
+
+    let uniteArticle = 'unité';
     try {
-      setError(null);
       const article = await articlesApi.getById(articleId);
-      const uniteArticle = article.unite_mesure || 'unité';
+      uniteArticle = article.unite_mesure || 'unité';
+    } catch { /* unité par défaut */ }
 
-      let stockId: number | undefined = undefined;
-      let prixUnitaire: number = 0;
-      let currentStock: Stock | null = null;
+    const info = await chargerFicheStock(chantierStockId, articleId);
+    const updates: Partial<LigneMouvement> = { ...info, unite: uniteArticle, verification: false };
+    if (typeMouvement !== 'ENTREE') {
+      updates.prix_unitaire = info.stock_info?.article?.cout || 0;
+    }
+    updateLigne(ligneId, updates);
 
-      if (typeMouvement !== 'ENTREE') {
-        let idChantierSource = chantierId;
-
-        if (typeMouvement === 'RESERVATION') {
-          const source = chantiers.find(c => c.code === 'O23005');
-          if (!source) {
-            setError("Le chantier source O23005 est introuvable.");
-            updateLigne(ligneId, { article_id: articleId, unite: uniteArticle });
-            return;
-          }
-          idChantierSource = source.id;
-        }
-
-        const stock = await stocksApi.find(idChantierSource!, articleId);
-        stockId = stock.id;
-        prixUnitaire = stock.article?.cout || 0;
-        currentStock = stock;
-      } else {
-        const stock = await stocksApi.find(chantierId!, articleId);
-        stockId = stock.id;
-        currentStock = stock;
-      }
-
-      updateLigne(ligneId, {
-        article_id: articleId,
-        unite: uniteArticle,
-        stock_id: stockId,
-        prix_unitaire: prixUnitaire,
-        stock_info: currentStock
-      });
-
-    } catch (err) {
-      updateLigne(ligneId, { article_id: articleId, stock_id: undefined, stock_info: null });
-      setError(`Aucun stock validé trouvé pour cet article sur le chantier source.`);
+    if (info.fiche_manquante) {
+      setError(typeMouvement === 'ENTREE'
+        ? `Aucune fiche de stock pour cet article sur l'arrivée (${chantierStockAffiche?.code || ''}). Créez d'abord la fiche dans "Gestion du Stock".`
+        : `Aucune fiche de stock pour cet article sur le chantier ${chantierStockAffiche?.code || ''}.`);
     }
   };
 
   const searchArticles = useCallback(async (searchTerm: string) => {
     try {
+      const selectedIds = lignesRef.current.map(l => l.article_id).filter((id): id is number => id !== undefined);
+
       if (typeMouvement === 'ENTREE') {
         const data = await articlesApi.getAll({ search: searchTerm, per_page: 50 });
-        const selectedIds = lignes.map(l => l.article_id).filter((id): id is number => id !== undefined);
         return (data.articles || [])
           .filter(a => !selectedIds.includes(a.id))
           .map(a => ({ value: a.id, label: a.nom, sublabel: a.reference_interne }));
       }
 
-      let idChantierSource = chantierId;
-      if (typeMouvement === 'RESERVATION') {
-        const source = chantiers.find(c => c.code === 'O23005');
-        if (!source) return [];
-        idChantierSource = source.id;
-      }
-      if (!idChantierSource) return [];
-
+      if (!chantierStockId) return [];
       const stockData = await stocksApi.getAll({
-        chantier_id: idChantierSource,
+        chantier_id: chantierStockId,
         search: searchTerm,
         statut_validation: 'Validé',
         per_page: 50
       });
-
-      const selectedIds = lignes.map(l => l.article_id).filter((id): id is number => id !== undefined);
 
       return (stockData.stocks || [])
         .filter(s => s.quantite_finale > 0 && !selectedIds.includes(s.article_id))
         .map(s => ({
           value: s.article_id,
           label: s.article?.nom || `Article #${s.article_id}`,
-          sublabel: `${s.article?.reference_interne} - Dispo: ${s.quantite_finale} ${s.unite}`
+          sublabel: `${s.article?.reference_interne || ''} - Dispo: ${s.quantite_finale} ${s.unite || ''}${s.reference_document ? ` - Réf. doc: ${s.reference_document}` : ''}`
         }));
-
     } catch (err) {
       return [];
     }
-  }, [chantierId, typeMouvement, chantiers, lignes]);
+  }, [chantierStockId, typeMouvement]);
 
   const getArticleLabel = useCallback(async (articleId: number) => {
     try {
@@ -241,47 +355,83 @@ const MouvementGroupe: React.FC = () => {
     } catch (err) { return `Article #${articleId}`; }
   }, []);
 
-  // ✅ Filtrer la liste des chantiers affichée dans le select
-  const chantierOptions = useMemo(() => {
-    return chantiers
-      .filter(c => c.statut === 'Actif')
-      .filter(c => chantiersAutorises === null || chantiersAutorises.includes(c.id))
-      .map(chantier => ({ value: chantier.id, label: chantier.code, sublabel: chantier.nom }));
-  }, [chantiers, chantiersAutorises]);
+  // ==================================================================
+  // OPTIONS DES SÉLECTEURS
+  // ==================================================================
+
+  const chantiersActifs = useMemo(() => chantiers.filter(c => c.statut === 'Actif'), [chantiers]);
+
+  const toOption = (c: Chantier) => ({ value: c.id, label: c.code, sublabel: `${c.nom}${c.client ? ` - ${c.client}` : ''}` });
+
+  // Départ : obligatoire et limité aux chantiers autorisés pour une SORTIE, libre (optionnel) pour une ENTREE
+  const optionsDepart = useMemo(() => chantiersActifs
+    .filter(c => c.id !== chantierArriveeId)
+    .filter(c => typeMouvement !== 'SORTIE' || chantiersAutorises === null || chantiersAutorises.includes(c.id))
+    .map(toOption), [chantiersActifs, chantierArriveeId, typeMouvement, chantiersAutorises]);
+
+  // Arrivée : obligatoire et limitée aux chantiers autorisés pour ENTREE/RESERVATION, libre (optionnelle) pour une SORTIE
+  const optionsArrivee = useMemo(() => chantiersActifs
+    .filter(c => c.id !== chantierDepartId)
+    .filter(c => typeMouvement !== 'RESERVATION' || c.id !== chantierSource?.id)
+    .filter(c => typeMouvement === 'SORTIE' || chantiersAutorises === null || chantiersAutorises.includes(c.id))
+    .map(toOption), [chantiersActifs, chantierDepartId, typeMouvement, chantiersAutorises, chantierSource]);
+
+  const departObligatoire = typeMouvement === 'SORTIE';
+  const arriveeObligatoire = typeMouvement !== 'SORTIE';
+
+  // ==================================================================
+  // SOUMISSION
+  // ==================================================================
+
+  const disponibleLigne = (l: LigneMouvement) => {
+    if (!l.stock_info) return 0;
+    // En édition d'une réservation, la quantité d'origine est déjà déduite du stock source
+    return l.stock_info.quantite_finale + (typeMouvement === 'RESERVATION' ? (l.quantite_originale || 0) : 0);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null); setSuccess(null);
 
-    if (!chantierId) { setError('Veuillez sélectionner un chantier'); return; }
+    if (typeMouvement === 'SORTIE' && !chantierDepartId) { setError('Veuillez sélectionner le départ'); return; }
+    if (typeMouvement === 'ENTREE' && !chantierArriveeId) { setError("Veuillez sélectionner l'arrivée"); return; }
+    if (typeMouvement === 'RESERVATION') {
+      if (!chantierSource) { setError(`Le chantier source ${CODE_CHANTIER_SOURCE} est introuvable.`); return; }
+      if (!chantierArriveeId) { setError("Veuillez sélectionner l'arrivée (bénéficiaire)"); return; }
+    }
+    const departEffectif = typeMouvement === 'RESERVATION' ? chantierSource?.id : chantierDepartId;
+    if (departEffectif && chantierArriveeId && departEffectif === chantierArriveeId) {
+      setError("Le départ et l'arrivée doivent être différents"); return;
+    }
     if (!dateMouvement) { setError('Date du mouvement requise'); return; }
     if (!numeroPiece.trim()) { setError('N° de pièce (BS/BR/CJ) requis'); return; }
     if (lignes.length === 0) { setError('Ajoutez au moins une ligne'); return; }
 
-    // ✅ Vérification d'accès au chantier côté client (backend le fait déjà)
-    if (chantiersAutorises !== null && !chantiersAutorises.includes(chantierId)) {
-      setError("Vous n'avez pas accès à ce chantier.");
+    if (!estAutorise(chantierOperationId)) {
+      setError(`Vous n'avez pas accès au chantier ${typeMouvement === 'SORTIE' ? 'de départ' : "d'arrivée"}.`);
       return;
     }
 
     const articleIds = lignes.map(l => l.article_id).filter(id => id !== undefined);
-    const hasDoublons = new Set(articleIds).size !== articleIds.length;
-    if (hasDoublons) {
-      setError("Vous avez sélectionné le même article plusieurs fois. Veuillez corriger les lignes.");
+    if (new Set(articleIds).size !== articleIds.length) {
+      setError('Vous avez sélectionné le même article plusieurs fois. Veuillez corriger les lignes.');
       return;
     }
 
     for (let i = 0; i < lignes.length; i++) {
       const l = lignes[i];
       if (!l.article_id) { setError(`Ligne ${i + 1} : article requis`); return; }
-      if (typeMouvement !== 'ENTREE' && !l.stock_id) {
-        setError(`Ligne ${i + 1} : aucun stock trouvé pour cette ${typeMouvement.toLowerCase()}`);
+      if (l.verification) { setError(`Ligne ${i + 1} : vérification du stock en cours, patientez...`); return; }
+      if (l.fiche_manquante || !l.stock_id) {
+        setError(typeMouvement === 'ENTREE'
+          ? `Ligne ${i + 1} : aucune fiche de stock sur l'arrivée. Créez d'abord la fiche dans "Gestion du Stock".`
+          : `Ligne ${i + 1} : aucune fiche de stock trouvée sur le chantier ${chantierStockAffiche?.code || ''}.`);
         return;
       }
       if (l.quantite <= 0) { setError(`Ligne ${i + 1} : quantité > 0 requise`); return; }
       if (typeMouvement === 'ENTREE' && l.prix_unitaire <= 0) { setError(`Ligne ${i + 1} : prix unitaire > 0 requis`); return; }
-      if ((typeMouvement === 'SORTIE' || typeMouvement === 'RESERVATION') && l.stock_info && l.quantite > l.stock_info.quantite_finale) {
-        setError(`Ligne ${i + 1} : Stock insuffisant (dispo: ${l.stock_info.quantite_finale})`); return;
+      if (typeMouvement !== 'ENTREE' && l.quantite > disponibleLigne(l)) {
+        setError(`Ligne ${i + 1} : Stock insuffisant (dispo: ${disponibleLigne(l)})`); return;
       }
     }
 
@@ -293,22 +443,24 @@ const MouvementGroupe: React.FC = () => {
         fichier_pj: fichierPj,
         commentaire: commentaire,
         type_mouvement: typeMouvement,
+        chantier_depart_id: departEffectif ?? null,
+        chantier_arrivee_id: chantierArriveeId ?? null,
         mouvements: lignes.map(l => ({
-          chantier_id: chantierId,
+          chantier_id: chantierOperationId,
           article_id: l.article_id!,
           unite: l.unite,
           entree: typeMouvement === 'ENTREE' ? l.quantite : undefined,
-          sortie: (typeMouvement === 'SORTIE' || typeMouvement === 'RESERVATION') ? l.quantite : undefined,
+          sortie: typeMouvement !== 'ENTREE' ? l.quantite : undefined,
           prix_unitaire: l.prix_unitaire,
         }))
       };
 
       const result = isEditing
-        ? await mouvementsApi.updateBatch(pieceToEdit!, payload as any)
-        : await mouvementsApi.createBatch(payload as any);
+        ? await mouvementsApi.updateBatch(pieceToEdit!, payload)
+        : await mouvementsApi.createBatch(payload);
 
       if (result.erreurs && result.erreurs.length > 0) {
-        const details = result.erreurs.map((e: { ligne: number; erreur: string }) => `Ligne ${e.ligne}: ${e.erreur}`).join(' | ');
+        const details = result.erreurs.map((er: { ligne: number; erreur: string }) => `Ligne ${er.ligne}: ${er.erreur}`).join(' | ');
         setError(`Certaines lignes ont échoué : ${details}`);
         if (result.crees > 0) setSuccess(`${result.crees} mouvement(s) enregistré(s)`);
       } else {
@@ -316,13 +468,16 @@ const MouvementGroupe: React.FC = () => {
         setTimeout(() => navigate('/mouvements'), 2000);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur lors de l\'enregistrement');
+      setError(err instanceof Error ? err.message : "Erreur lors de l'enregistrement");
     } finally { setSaving(false); }
   };
 
-  const formatPrice = (price: number): string => {
-    return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'MGA' }).format(price);
-  };
+  const formatPrice = (price: number): string =>
+    new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'MGA' }).format(price);
+
+  // ==================================================================
+  // RENDU
+  // ==================================================================
 
   if (loading || loadingEdit) {
     return (
@@ -332,6 +487,11 @@ const MouvementGroupe: React.FC = () => {
       </div>
     );
   }
+
+  const articlesDesactives = !chantierOperationId || !chantierStockId;
+  const placeholderArticle = articlesDesactives
+    ? (typeMouvement === 'SORTIE' ? "Sélectionnez d'abord le départ" : "Sélectionnez d'abord l'arrivée")
+    : 'Taper le nom...';
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
@@ -352,6 +512,68 @@ const MouvementGroupe: React.FC = () => {
         <div className="bg-white rounded-lg shadow p-6 space-y-4">
           <h2 className="text-lg font-semibold text-gray-900">Informations de la pièce justificative</h2>
 
+          {/* Type de mouvement */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Type de mouvement de la pièce <span className="text-red-500">*</span></label>
+            <div className="flex flex-wrap gap-4">
+              <label className={`flex items-center px-4 py-3 rounded-lg border-2 cursor-pointer transition-all ${typeMouvement === 'ENTREE' ? 'border-green-500 bg-green-50' : 'border-gray-300 hover:border-green-300'}`}>
+                <input type="radio" name="type_global" value="ENTREE" checked={typeMouvement === 'ENTREE'} onChange={() => handleTypeChange('ENTREE')} className="mr-2" disabled={isEditing} />
+                <ArrowDownCircle className="mr-1 text-green-600" size={18} /><span className="font-medium text-green-700">Entrée</span>
+              </label>
+              <label className={`flex items-center px-4 py-3 rounded-lg border-2 cursor-pointer transition-all ${typeMouvement === 'SORTIE' ? 'border-red-500 bg-red-50' : 'border-gray-300 hover:border-red-300'}`}>
+                <input type="radio" name="type_global" value="SORTIE" checked={typeMouvement === 'SORTIE'} onChange={() => handleTypeChange('SORTIE')} className="mr-2" disabled={isEditing} />
+                <ArrowUpCircle className="mr-1 text-red-600" size={18} /><span className="font-medium text-red-700">Sortie</span>
+              </label>
+              <label className={`flex items-center px-4 py-3 rounded-lg border-2 cursor-pointer transition-all ${typeMouvement === 'RESERVATION' ? 'border-orange-500 bg-orange-50' : 'border-gray-300 hover:border-orange-300'}`}>
+                <input type="radio" name="type_global" value="RESERVATION" checked={typeMouvement === 'RESERVATION'} onChange={() => handleTypeChange('RESERVATION')} className="mr-2" disabled={isEditing} />
+                <Lock className="mr-1 text-orange-600" size={18} /><span className="font-medium text-orange-700">Réservation</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Chantier de départ -> Chantier d'arrivée */}
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-4 items-start">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Départ {departObligatoire ? <span className="text-red-500">*</span> : <span className="text-gray-400 font-normal">(optionnel)</span>}
+              </label>
+              {typeMouvement === 'RESERVATION' ? (
+                <input type="text" readOnly value={chantierSource ? formatChantier(chantierSource) : `${CODE_CHANTIER_SOURCE} introuvable`} className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-700" />
+              ) : (
+                <SearchableSelect
+                  options={optionsDepart}
+                  value={chantierDepartId}
+                  onChange={handleDepartChange}
+                  placeholder={departObligatoire ? 'Sélectionner le départ...' : 'Aucun (fournisseur, autre...)'}
+                  allowEmpty={!departObligatoire}
+                  disabled={isEditing}
+                />
+              )}
+              {typeMouvement === 'SORTIE' && <p className="text-xs text-gray-500 mt-1">Le stock disponible de ce chantier sera affiché pour chaque article.</p>}
+              {typeMouvement === 'RESERVATION' && <p className="text-xs text-gray-500 mt-1">Chantier source des réservations (fixe).</p>}
+            </div>
+
+            <div className="hidden md:flex items-center justify-center pt-8 text-gray-400">
+              <ArrowRight size={24} />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Arrivée {typeMouvement === 'RESERVATION' ? '(bénéficiaire) ' : ''}
+                {arriveeObligatoire ? <span className="text-red-500">*</span> : <span className="text-gray-400 font-normal">(optionnel)</span>}
+              </label>
+              <SearchableSelect
+                options={optionsArrivee}
+                value={chantierArriveeId}
+                onChange={handleArriveeChange}
+                placeholder={arriveeObligatoire ? "Sélectionner l'arrivée..." : 'Aucun'}
+                allowEmpty={!arriveeObligatoire}
+                disabled={isEditing}
+              />
+              {typeMouvement === 'ENTREE' && <p className="text-xs text-gray-500 mt-1">Une fiche de stock doit exister sur ce chantier pour chaque article.</p>}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1"><Calendar className="inline mr-1" size={14} /> Date de saisie</label>
@@ -363,24 +585,11 @@ const MouvementGroupe: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">N° BS/BR/CJ <span className="text-red-500">*</span></label>
-              <input type="text" value={numeroPiece} onChange={(e) => setNumeroPiece(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-100" placeholder="Ex: BS-2025-001" required readOnly={isEditing} />
+              <input type="text" value={numeroPiece} onChange={(e) => setNumeroPiece(e.target.value)} className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${isEditing ? 'bg-gray-100' : ''}`} placeholder="Ex: BS-2025-001" required readOnly={isEditing} />
             </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Chantier {typeMouvement === 'RESERVATION' ? '(Bénéficiaire)' : ''} <span className="text-red-500">*</span></label>
-              <SearchableSelect
-                options={chantierOptions}
-                value={chantierId}
-                onChange={(v) => setChantierId(v as number)}
-                placeholder="Sélectionner le chantier..."
-                allowEmpty={false}
-                disabled={isEditing}
-              />
-            </div>
-
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1"><FileText className="inline mr-1" size={14} /> Pièce jointe</label>
               <input ref={pjInputRef} type="file" onChange={handlePjUpload} className="hidden" />
@@ -391,26 +600,16 @@ const MouvementGroupe: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Type de mouvement de la pièce <span className="text-red-500">*</span></label>
-            <div className="flex space-x-4">
-              <label className={`flex items-center px-4 py-3 rounded-lg border-2 cursor-pointer transition-all ${typeMouvement === 'ENTREE' ? 'border-green-500 bg-green-50' : 'border-gray-300 hover:border-green-300'}`}>
-                <input type="radio" name="type_global" value="ENTREE" checked={typeMouvement === 'ENTREE'} onChange={() => setTypeMouvement('ENTREE')} className="mr-2" disabled={isEditing} />
-                <ArrowDownCircle className="mr-1 text-green-600" size={18} /><span className="font-medium text-green-700">Entrée</span>
-              </label>
-              <label className={`flex items-center px-4 py-3 rounded-lg border-2 cursor-pointer transition-all ${typeMouvement === 'SORTIE' ? 'border-red-500 bg-red-50' : 'border-gray-300 hover:border-red-300'}`}>
-                <input type="radio" name="type_global" value="SORTIE" checked={typeMouvement === 'SORTIE'} onChange={() => setTypeMouvement('SORTIE')} className="mr-2" disabled={isEditing} />
-                <ArrowUpCircle className="mr-1 text-red-600" size={18} /><span className="font-medium text-red-700">Sortie</span>
-              </label>
-              <label className={`flex items-center px-4 py-3 rounded-lg border-2 cursor-pointer transition-all ${typeMouvement === 'RESERVATION' ? 'border-orange-500 bg-orange-50' : 'border-gray-300 hover:border-orange-300'}`}>
-                <input type="radio" name="type_global" value="RESERVATION" checked={typeMouvement === 'RESERVATION'} onChange={() => setTypeMouvement('RESERVATION')} className="mr-2" disabled={isEditing} />
-                <Lock className="mr-1 text-orange-600" size={18} /><span className="font-medium text-orange-700">Réservation</span>
-              </label>
-            </div>
-          </div>
-
-          <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Commentaire global</label>
             <input type="text" value={commentaire} onChange={(e) => setCommentaire(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Observation générale..." />
+          </div>
+
+          {/* Récapitulatif du trajet */}
+          <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-2 text-sm text-gray-700 flex flex-wrap items-center gap-2">
+            <span className="font-medium">Trajet :</span>
+            <span>{formatChantier(chantierDepartAffiche)}</span>
+            <ArrowRight size={14} className="text-gray-400" />
+            <span>{formatChantier(chantierArriveeAffiche)}</span>
           </div>
         </div>
 
@@ -436,25 +635,57 @@ const MouvementGroupe: React.FC = () => {
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
                 {lignes.map((ligne, idx) => (
-                  <tr key={ligne.id} className="hover:bg-gray-50">
+                  <tr key={ligne.id} className="hover:bg-gray-50 align-top">
                     <td className="px-3 py-2 text-sm text-gray-600">{idx + 1}</td>
                     <td className="px-3 py-2">
                       <SearchableSelectAPI
                         value={ligne.article_id}
-                        onChange={(v) => handleArticleChange(ligne.id, v as number)}
+                        onChange={(v) => handleArticleChange(ligne.id, v)}
                         searchFunction={searchArticles}
                         getSelectedLabel={getArticleLabel}
-                        placeholder={chantierId ? "Taper le nom..." : "Sélectionnez d'abord un chantier"}
+                        placeholder={placeholderArticle}
                         allowEmpty={false}
                         minChars={2}
-                        disabled={!chantierId}
+                        disabled={articlesDesactives}
                       />
-                      {ligne.stock_info && typeMouvement !== 'ENTREE' && (
-                        <div className="mt-1 text-xs text-green-700 bg-green-50 px-2 py-1 rounded border border-green-200 flex items-center">
-                          <Info size={12} className="mr-1" />
-                          Dispo: <strong className="ml-1">{ligne.stock_info.quantite_finale} {ligne.stock_info.unite}</strong>
-                          {' | '}CMUP: <strong className="ml-1">{formatPrice(ligne.stock_info.article?.cout || 0)}</strong>
-                        </div>
+
+                      {ligne.article_id && ligne.verification && (
+                        <div className="mt-1 text-xs text-blue-700 flex items-center"><Loader size={12} className="mr-1 animate-spin" />Vérification de la fiche de stock...</div>
+                      )}
+
+                      {/* ENTREE : la fiche existe-t-elle sur le chantier d'arrivée ? */}
+                      {ligne.article_id && !ligne.verification && typeMouvement === 'ENTREE' && (
+                        ligne.stock_info ? (
+                          <div className="mt-1 text-xs text-green-700 bg-green-50 px-2 py-1 rounded border border-green-200 flex flex-wrap items-center gap-1">
+                            <CheckCircle size={12} />
+                            Fiche N°{String(ligne.stock_info.numero_fiche).padStart(5, '0')} sur {chantierArriveeAffiche?.code}
+                            {' | '}Stock actuel : <strong>{ligne.stock_info.quantite_finale} {ligne.stock_info.unite}</strong>
+                            {ligne.stock_info.reference_document && <>{' | '}Réf. doc : <strong>{ligne.stock_info.reference_document}</strong></>}
+                            {ligne.stock_info.statut_validation !== 'Validé' && <span className="text-amber-700">{' | '}Fiche en brouillon</span>}
+                          </div>
+                        ) : ligne.fiche_manquante ? (
+                          <div className="mt-1 text-xs text-red-700 bg-red-50 px-2 py-1 rounded border border-red-200 flex items-center">
+                            <AlertCircle size={12} className="mr-1" />
+                            Aucune fiche de stock sur {chantierArriveeAffiche?.code || "l'arrivée"} — créez-la avant ce mouvement.
+                          </div>
+                        ) : null
+                      )}
+
+                      {/* SORTIE / RESERVATION : disponible sur le chantier de départ */}
+                      {ligne.article_id && !ligne.verification && typeMouvement !== 'ENTREE' && (
+                        ligne.stock_info ? (
+                          <div className="mt-1 text-xs text-green-700 bg-green-50 px-2 py-1 rounded border border-green-200 flex flex-wrap items-center gap-1">
+                            <Info size={12} />
+                            Dispo sur {chantierStockAffiche?.code} : <strong>{disponibleLigne(ligne)} {ligne.stock_info.unite}</strong>
+                            {' | '}CMUP : <strong>{formatPrice(ligne.stock_info.article?.cout || 0)}</strong>
+                            {ligne.stock_info.reference_document && <>{' | '}Réf. doc : <strong>{ligne.stock_info.reference_document}</strong></>}
+                          </div>
+                        ) : ligne.fiche_manquante ? (
+                          <div className="mt-1 text-xs text-red-700 bg-red-50 px-2 py-1 rounded border border-red-200 flex items-center">
+                            <AlertCircle size={12} className="mr-1" />
+                            Aucune fiche de stock pour cet article sur {chantierStockAffiche?.code || 'le départ'}.
+                          </div>
+                        ) : null
                       )}
                     </td>
                     <td className="px-3 py-2">
@@ -489,7 +720,7 @@ const MouvementGroupe: React.FC = () => {
 
         <div className="flex justify-end space-x-3">
           <button type="button" onClick={() => navigate('/mouvements')} className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Annuler</button>
-          <button type="submit" disabled={saving || !chantierId} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center space-x-2 disabled:opacity-50">
+          <button type="submit" disabled={saving || !chantierOperationId} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center space-x-2 disabled:opacity-50">
             <Save size={18} /><span>{saving ? 'Enregistrement...' : (isEditing ? 'Mettre à jour la pièce' : `Enregistrer ${lignes.length} mouvement(s)`)}</span>
           </button>
         </div>

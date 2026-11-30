@@ -187,6 +187,7 @@ export const chantiersApi = {
     if (filters.search) params.append('search', filters.search);
     if (filters.page) params.append('page', filters.page.toString());
     if (filters.per_page) params.append('per_page', filters.per_page.toString());
+    if (filters.tous) params.append('tous', '1');
     const response = await fetch(`${API_BASE_URL}/chantiers?${params}`, { headers: getHeaders() });
     const data = await handleResponse<any>(response);
     if (Array.isArray(data)) return data;

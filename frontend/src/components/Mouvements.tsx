@@ -200,9 +200,20 @@ const Mouvements: React.FC = () => {
   };
 
   // Formate l'affichage d'un chantier : Client - Code - Nom
-  const formatChantier = (c?: Chantier) => {
+  const formatChantier = (c?: Chantier | null) => {
     if (!c) return '-';
     return `${c.client ? c.client + ' - ' : ''}${c.code} - ${c.nom}`;
+  };
+
+  // Affichage compact dans le tableau : code en gras + nom
+  const renderChantierCell = (c?: Chantier | null) => {
+    if (!c) return <span className="text-gray-400">-</span>;
+    return (
+      <div>
+        <p className="font-medium text-gray-900">{c.code}</p>
+        <p className="text-gray-500 text-xs">{c.nom}</p>
+      </div>
+    );
   };
 
   return (
@@ -217,7 +228,7 @@ const Mouvements: React.FC = () => {
           <button onClick={handleExport} className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">Exporter Excel</button>
           {currentUser && (
             <button onClick={() => navigate('/mouvements/nouveau')} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center space-x-2">
-              <Plus size={18} /><span>Nouvelle Pièce</span>
+              <Plus size={18} /><span>Nouveau mouvement</span>
             </button>
           )}
         </div>
@@ -240,7 +251,7 @@ const Mouvements: React.FC = () => {
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
               <input
                 type="text" 
-                placeholder="N° pièce, article..." 
+                placeholder="N° pièce, réf. document, article, chantier..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -347,7 +358,9 @@ const Mouvements: React.FC = () => {
               <tr>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">N° Pièce</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. Doc</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier départ</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier arrivée</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Article</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Type</th>
                 <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Entrée</th>
@@ -359,13 +372,15 @@ const Mouvements: React.FC = () => {
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
-              {loading && <tr><td colSpan={11} className="px-4 py-6 text-center text-gray-500">Chargement...</td></tr>}
-              {!loading && mouvements.length === 0 && <tr><td colSpan={11} className="px-4 py-6 text-center text-gray-500">Aucun mouvement</td></tr>}
+              {loading && <tr><td colSpan={13} className="px-4 py-6 text-center text-gray-500">Chargement...</td></tr>}
+              {!loading && mouvements.length === 0 && <tr><td colSpan={13} className="px-4 py-6 text-center text-gray-500">Aucun mouvement</td></tr>}
               {!loading && mouvements.map((m) => (
                 <tr key={m.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">{formatDate(m.date)}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.numero_bs_br_cj || '-'}</td>
-                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">{formatChantier(m.chantier)}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.reference_document || '-'}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-sm">{renderChantierCell(m.chantier_depart)}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-sm">{renderChantierCell(m.chantier_arrivee)}</td>
                   <td className="px-4 py-3 text-sm text-gray-900">
                     <div>
                       <p className="font-medium">{m.article?.nom || '-'}</p>
@@ -481,7 +496,10 @@ const Mouvements: React.FC = () => {
             <div className="p-6 space-y-2 text-sm">
               <div className="flex justify-between"><span className="font-semibold text-gray-700">Date :</span><span>{formatDate(selectedMouvement.date)}</span></div>
               <div className="flex justify-between"><span className="font-semibold text-gray-700">N° Pièce :</span><span>{selectedMouvement.numero_bs_br_cj || '-'}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Chantier :</span><span className="text-right">{formatChantier(selectedMouvement.chantier)}</span></div>
+              <div className="flex justify-between"><span className="font-semibold text-gray-700">Réf. document :</span><span>{selectedMouvement.reference_document || '-'}</span></div>
+              <div className="flex justify-between"><span className="font-semibold text-gray-700">Chantier départ :</span><span className="text-right">{formatChantier(selectedMouvement.chantier_depart)}</span></div>
+              <div className="flex justify-between"><span className="font-semibold text-gray-700">Chantier arrivée :</span><span className="text-right">{formatChantier(selectedMouvement.chantier_arrivee)}</span></div>
+              <div className="flex justify-between"><span className="font-semibold text-gray-700">Chantier du stock :</span><span className="text-right">{formatChantier(selectedMouvement.chantier)}</span></div>
               <div className="flex justify-between"><span className="font-semibold text-gray-700">Article :</span><span className="text-right">{selectedMouvement.article?.nom || '-'}</span></div>
               <div className="flex justify-between"><span className="font-semibold text-gray-700">Type :</span><span>{selectedMouvement.type_mouvement}</span></div>
               <div className="flex justify-between"><span className="font-semibold text-gray-700">Entrée :</span><span>{formatNumber(selectedMouvement.entree)}</span></div>

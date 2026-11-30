@@ -71,23 +71,27 @@ export interface Mouvement {
   id: number;
   date: string;
   numero_bs_br_cj: string;
-  reference_document?: string;
+  reference_document?: string | null;       // ✅ Réf. document de la fiche de stock
   chantier_id?: number;
+  chantier_depart_id?: number | null;       // ✅ Chantier de départ (affichage)
+  chantier_arrivee_id?: number | null;      // ✅ Chantier d'arrivée (affichage)
   stock_id: number;
   article_id: number;
   entree?: number;
   sortie?: number;
   prix_unitaire?: number;
-  type_mouvement: 'ENTREE' | 'SORTIE' | 'RESERVATION';
+  type_mouvement: TypeMouvement;
   commentaire?: string;
   created_at?: string;
   utilisateur?: string;
   date_saisie?: string;
   fichier_pj?: string;
-  statut_validation: 'Brouillon' | 'Validé' | 'Annulé';
+  statut_validation: StatutValidation;
   date_validation?: string;
   validateur?: User;
   chantier?: Chantier;
+  chantier_depart?: Chantier | null;        // ✅
+  chantier_arrivee?: Chantier | null;       // ✅
   stock?: Stock;
   article?: Article;
   stock_numero?: number;
@@ -179,6 +183,8 @@ export interface MouvementFormData {
   date: string;
   numero_bs_br_cj: string;
   chantier_id?: number;
+  chantier_depart_id?: number | null;
+  chantier_arrivee_id?: number | null;
   stock_id?: number;
   article_id: number;
   entree?: number;
@@ -193,7 +199,9 @@ export interface MouvementBatchData {
   numero_bs_br_cj: string;
   fichier_pj?: string;
   commentaire?: string;
-  type_mouvement?: 'ENTREE' | 'SORTIE' | 'RESERVATION';
+  type_mouvement?: TypeMouvement;
+  chantier_depart_id?: number | null;   // ✅
+  chantier_arrivee_id?: number | null;  // ✅
   mouvements: {
     stock_id?: number;
     article_id: number;
@@ -221,12 +229,13 @@ export interface SearchFilters {
   article_id?: number;
   date_debut?: string;
   date_fin?: string;
-  type_mouvement?: '' | 'ENTREE' | 'SORTIE' | 'RESERVATION';
+  type_mouvement?: '' | TypeMouvement;
   utilisateur?: string;
   table_name?: string;
   action?: string;
   page?: number;
   per_page?: number;
+  tous?: boolean; // ✅ chantiers : liste complète (lecture seule) sans filtrage par chantiers autorisés
 }
 
 export interface FormErrors {
