@@ -144,8 +144,12 @@ class Chantier(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     
     stocks = db.relationship('Stock', back_populates='chantier', lazy='dynamic')
-    mouvements = db.relationship('Mouvement', back_populates='chantier', lazy='dynamic')
-    
+    # ✅ foreign_keys obligatoire : la table mouvements a maintenant 3 clés vers chantiers
+    mouvements = db.relationship(
+        'Mouvement', back_populates='chantier', lazy='dynamic',
+        foreign_keys='Mouvement.chantier_id'
+    )
+
     def to_dict(self):
         return {
             'id': self.id,
@@ -299,7 +303,11 @@ class Mouvement(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     date = db.Column(db.Date, nullable=False, index=True)
     numero_bs_br_cj = db.Column(db.String(100))
+    # chantier_id = chantier "opérationnel" (celui dont le stock est impacté) — inchangé
     chantier_id = db.Column(db.Integer, db.ForeignKey('chantiers.id'), index=True)
+    # ✅ NOUVEAU : informations d'affichage (aucun impact sur les calculs)
+    chantier_depart_id = db.Column(db.Integer, db.ForeignKey('chantiers.id'), nullable=True, index=True)
+    chantier_arrivee_id = db.Column(db.Integer, db.ForeignKey('chantiers.id'), nullable=True, index=True)
     stock_id = db.Column(db.Integer, db.ForeignKey('stocks.id'), nullable=False, index=True)
     article_id = db.Column(db.Integer, db.ForeignKey('articles.id'), nullable=False, index=True)
     entree = db.Column(db.Numeric(12, 2))
@@ -319,21 +327,47 @@ class Mouvement(db.Model):
     
     stock = db.relationship('Stock', back_populates='mouvements')
     article = db.relationship('Article', back_populates='mouvements')
-    chantier = db.relationship('Chantier', back_populates='mouvements')
+    chantier = db.relationship('Chantier', back_populates='mouvements', foreign_keys=[chantier_id])
+    chantier_depart = db.relationship('Chantier', foreign_keys=[chantier_depart_id])
+    chantier_arrivee = db.relationship('Chantier', foreign_keys=[chantier_arrivee_id])
     validateur = db.relationship('User', foreign_keys=[validateur_id])
-    
+
     __table_args__ = (
         Index('idx_mouvement_date_chantier', 'date', 'chantier_id'),
         Index('idx_mouvement_stock_date', 'stock_id', 'date'),
     )
-    
+
+    def get_chantiers_depart_arrivee(self):
+        """
+        Retourne (chantier_depart, chantier_arrivee) en objets Chantier.
+        Pour les anciens mouvements (colonnes vides), on déduit depuis le type :
+          - ENTREE      -> arrivée = chantier
+          - SORTIE      -> départ  = chantier
+          - RESERVATION -> départ  = chantier du stock source, arrivée = chantier bénéficiaire
+        """
+        depart = self.chantier_depart
+        arrivee = self.chantier_arrivee
+        if depart is None and arrivee is None:
+            if self.type_mouvement == 'ENTREE':
+                arrivee = self.chantier
+            elif self.type_mouvement == 'SORTIE':
+                depart = self.chantier
+            elif self.type_mouvement == 'RESERVATION':
+                depart = self.stock.chantier if self.stock else None
+                arrivee = self.chantier
+        return depart, arrivee
+
     def to_dict(self, include_relations=True):
+        depart, arrivee = self.get_chantiers_depart_arrivee()
         result = {
             'id': self.id,
             'date': self.date.isoformat() if self.date else None,
             'date_saisie': self.date_saisie.isoformat() if self.date_saisie else None,
             'numero_bs_br_cj': self.numero_bs_br_cj,
             'chantier_id': self.chantier_id,
+            'chantier_depart_id': depart.id if depart else None,
+            'chantier_arrivee_id': arrivee.id if arrivee else None,
+            'reference_document': self.stock.reference_document if self.stock else None,
             'stock_id': self.stock_id,
             'article_id': self.article_id,
             'entree': float(self.entree) if self.entree else None,
@@ -353,6 +387,8 @@ class Mouvement(db.Model):
                 result['article'] = self.article.to_dict()
             if self.chantier:
                 result['chantier'] = self.chantier.to_dict()
+            result['chantier_depart'] = depart.to_dict() if depart else None
+            result['chantier_arrivee'] = arrivee.to_dict() if arrivee else None
             if self.stock:
                 result['stock_numero'] = self.stock.numero_fiche
             if self.validateur:

@@ -6,6 +6,7 @@ from functools import wraps
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 from sqlalchemy import cast, String, func, or_
+from sqlalchemy.orm import aliased
 import io
 import csv
 import jwt
@@ -24,10 +25,9 @@ except ImportError:
     HAS_OPENPYXL = False
 
 from config import get_config
-from models import (
-    db, Article, Chantier, Stock, Mouvement, AuditLog, User,
-    log_audit, get_stock_statistics, get_mouvement_statistics
-)
+
+# Code du chantier source des réservations
+CHANTIER_SOURCE_RESERVATION = 'O23005'
 
 # ==================================================================
 # HELPERS EXPORT EXCEL / CSV
@@ -108,10 +108,14 @@ def build_stocks_query(search='', chantier_id=None, statut_validation=None, date
     return query.order_by(Stock.numero_fiche.desc(), Stock.id.desc())
 
 def build_mouvements_query(search='', chantier_id=None, date_debut='', date_fin='', type_mouvement='', statut_validation=''):
+    ChantierDepart = aliased(Chantier)
+    ChantierArrivee = aliased(Chantier)
     query = Mouvement.query.join(Chantier, Mouvement.chantier_id == Chantier.id, isouter=True)\
+                           .join(ChantierDepart, Mouvement.chantier_depart_id == ChantierDepart.id, isouter=True)\
+                           .join(ChantierArrivee, Mouvement.chantier_arrivee_id == ChantierArrivee.id, isouter=True)\
                            .join(Article, Mouvement.article_id == Article.id, isouter=True)\
                            .join(Stock, Mouvement.stock_id == Stock.id, isouter=True)
-    
+
     if search:
         search_term = f'%{search}%'
         query = query.filter(db.or_(
@@ -120,11 +124,20 @@ def build_mouvements_query(search='', chantier_id=None, date_debut='', date_fin=
             Stock.reference_odoo.ilike(search_term),
             Chantier.code.ilike(search_term),
             Chantier.nom.ilike(search_term),
+            ChantierDepart.code.ilike(search_term),
+            ChantierDepart.nom.ilike(search_term),
+            ChantierArrivee.code.ilike(search_term),
+            ChantierArrivee.nom.ilike(search_term),
             Article.reference_interne.ilike(search_term),
             Article.nom.ilike(search_term)
         ))
-        
-    if chantier_id: query = query.filter(Mouvement.chantier_id == chantier_id)
+
+    if chantier_id:
+        query = query.filter(db.or_(
+            Mouvement.chantier_id == chantier_id,
+            Mouvement.chantier_depart_id == chantier_id,
+            Mouvement.chantier_arrivee_id == chantier_id
+        ))
     if date_debut:
         try: query = query.filter(Mouvement.date >= datetime.strptime(date_debut, '%Y-%m-%d').date())
         except ValueError: pass
@@ -161,6 +174,44 @@ def compute_stock_statut(quantite_finale):
     if quantite_finale <= 5: return 'Approvisionnement URGENT!'
     if quantite_finale <= 10: return 'Approvisionnement nécessaire'
     return 'Stock Normal'
+
+
+def _to_int_or_none(value):
+    if value in (None, '', 0, '0'): return None
+    try: return int(value)
+    except (TypeError, ValueError): return None
+
+
+def resolve_chantiers_mouvement(type_mouvement, chantier_id, depart_id=None, arrivee_id=None):
+    """
+    Détermine le chantier de départ et d'arrivée d'un mouvement (affichage uniquement).
+    Le chantier "opérationnel" (chantier_id) reste celui utilisé pour les calculs :
+      - ENTREE      : arrivée = chantier_id, départ = libre (optionnel)
+      - SORTIE      : départ  = chantier_id, arrivée = libre (optionnel)
+      - RESERVATION : départ  = chantier source O23005, arrivée = chantier bénéficiaire (chantier_id)
+    Retourne (depart_id, arrivee_id, erreur)
+    """
+    chantier_id = _to_int_or_none(chantier_id)
+    depart_id = _to_int_or_none(depart_id)
+    arrivee_id = _to_int_or_none(arrivee_id)
+
+    if type_mouvement == 'RESERVATION':
+        source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
+        depart_id = source.id if source else None
+        arrivee_id = chantier_id
+    elif type_mouvement == 'SORTIE':
+        depart_id = chantier_id
+    else:  # ENTREE
+        arrivee_id = chantier_id
+
+    if depart_id and arrivee_id and depart_id == arrivee_id:
+        return None, None, "Le chantier de départ et le chantier d'arrivée doivent être différents"
+
+    for cid in (depart_id, arrivee_id):
+        if cid and not db.session.get(Chantier, cid):
+            return None, None, f'Chantier introuvable (id {cid})'
+
+    return depart_id, arrivee_id, None
 
 
 def create_app(config_name=None):
@@ -495,8 +546,11 @@ def create_app(config_name=None):
             search = request.args.get('search', '').strip()
             query = Chantier.query
 
+            # ✅ tous=1 : liste complète (lecture seule) pour choisir un chantier de départ/arrivée
+            #    ou trouver le chantier source des réservations. Sinon filtrage par chantiers autorisés.
+            tous = request.args.get('tous', '').lower() in ('1', 'true', 'oui')
             autorises = get_chantiers_autorises()
-            if autorises is not None:
+            if autorises is not None and not tous:
                 query = query.filter(Chantier.id.in_(autorises))
 
             if search:
@@ -797,6 +851,7 @@ def create_app(config_name=None):
                     date=stock.date_inventaire or datetime.utcnow().date(),
                     numero_bs_br_cj='',
                     chantier_id=stock.chantier_id,
+                    chantier_arrivee_id=stock.chantier_id,
                     stock_id=stock.id,
                     article_id=stock.article_id,
                     entree=stock.quantite_initiale,
@@ -859,15 +914,16 @@ def create_app(config_name=None):
 
             autorises = get_chantiers_autorises()
             if autorises is not None:
-                query = query.filter(Mouvement.chantier_id.in_(autorises))
-            
+                query = query.filter(db.or_(
+                    Mouvement.chantier_id.in_(autorises),
+                    Mouvement.chantier_depart_id.in_(autorises),
+                    Mouvement.chantier_arrivee_id.in_(autorises)
+                ))
+
             paginated = query.paginate(page=page, per_page=per_page, error_out=False)
-            
-            mouvements_data = []
-            for m in paginated.items:
-                d = m.to_dict()
-                d['reference_document'] = m.stock.reference_document if m.stock else None
-                mouvements_data.append(d)
+
+            # reference_document, chantier_depart, chantier_arrivee sont inclus dans to_dict()
+            mouvements_data = [m.to_dict() for m in paginated.items]
 
             return jsonify({
                 'mouvements': mouvements_data,
@@ -907,7 +963,7 @@ def create_app(config_name=None):
                 if not data.get('chantier_id'): return jsonify({'error': 'Chantier bénéficiaire requis'}), 400
                 if sortie <= 0: return jsonify({'error': 'Quantité de réservation requise'}), 400
                 
-                chantier_source = Chantier.query.filter_by(code='O23005').first()
+                chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
                 if not chantier_source:
                     return jsonify({'error': 'Le chantier source O23005 est introuvable. Veuillez le créer.'}), 404
                 
@@ -918,11 +974,14 @@ def create_app(config_name=None):
                     return jsonify({'error': 'Le stock du chantier O23005 doit être validé.'}), 400
                 if sortie > stock.quantite_finale:
                     return jsonify({'error': f'Stock insuffisant sur O23005 ! Disponible: {stock.quantite_finale} {stock.unite}'}), 400
-                
+
                 article = db.session.get(Article, data['article_id'])
                 prix_unitaire = float(article.cout or 0)
                 if prix_unitaire <= 0: return jsonify({'error': 'CMUP à 0, impossible de valoriser la réservation'}), 400
-                
+
+                depart_id, arrivee_id, err = resolve_chantiers_mouvement('RESERVATION', data.get('chantier_id'))
+                if err: return jsonify({'error': err}), 400
+
                 stock.quantite_finale = float(stock.quantite_finale or 0) - sortie
                 stock.sortie = float(stock.sortie or 0) + sortie
                 if stock.quantite_finale <= 0: stock.statut = 'Rupture de stock'
@@ -932,9 +991,11 @@ def create_app(config_name=None):
                 
                 mouvement = Mouvement(
                     date=datetime.fromisoformat(data['date'].replace('Z', '+00:00')).date() if 'T' in data['date'] else datetime.strptime(data['date'], '%Y-%m-%d').date(),
-                    numero_bs_br_cj=data.get('numero_bs_br_cj', ''), 
+                    numero_bs_br_cj=data.get('numero_bs_br_cj', ''),
                     chantier_id=data.get('chantier_id'),
-                    stock_id=stock.id, 
+                    chantier_depart_id=depart_id,
+                    chantier_arrivee_id=arrivee_id,
+                    stock_id=stock.id,
                     article_id=data['article_id'],
                     entree=None, sortie=sortie,
                     prix_unitaire=prix_unitaire, type_mouvement='RESERVATION',
@@ -954,7 +1015,13 @@ def create_app(config_name=None):
             if entree == 0 and sortie == 0: return jsonify({'error': 'Veuillez saisir une entrée ou une sortie'}), 400
             if entree > 0 and sortie > 0: return jsonify({'error': 'Une entrée OU une sortie, pas les deux'}), 400
             if entree > 0 and prix_unitaire <= 0: return jsonify({'error': 'Le prix unitaire est obligatoire pour une entrée'}), 400
-            
+
+            depart_id, arrivee_id, err = resolve_chantiers_mouvement(
+                'ENTREE' if entree > 0 else 'SORTIE', data['chantier_id'],
+                data.get('chantier_depart_id'), data.get('chantier_arrivee_id')
+            )
+            if err: return jsonify({'error': err}), 400
+
             stock = Stock.query.filter_by(chantier_id=data['chantier_id'], article_id=data['article_id']).first()
             
             if not stock:
@@ -985,6 +1052,7 @@ def create_app(config_name=None):
             mouvement = Mouvement(
                 date=datetime.fromisoformat(data['date'].replace('Z', '+00:00')).date() if 'T' in data['date'] else datetime.strptime(data['date'], '%Y-%m-%d').date(),
                 numero_bs_br_cj=data.get('numero_bs_br_cj', ''), chantier_id=data.get('chantier_id'),
+                chantier_depart_id=depart_id, chantier_arrivee_id=arrivee_id,
                 stock_id=stock.id, article_id=data['article_id'],
                 entree=entree if entree > 0 else None, sortie=sortie if sortie > 0 else None,
                 prix_unitaire=prix_unitaire, type_mouvement=type_mouvement,
@@ -1128,11 +1196,16 @@ def create_app(config_name=None):
             
             if mouvement.type_mouvement == 'RESERVATION':
                 chantier_beneficiaire_id = mouvement.chantier_id
-                
-                chantier_source = Chantier.query.filter_by(code='O23005').first()
+
+                chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
+                # Conserver départ/arrivée pour l'affichage (anciens mouvements sans ces colonnes)
+                if not mouvement.chantier_arrivee_id:
+                    mouvement.chantier_arrivee_id = chantier_beneficiaire_id
+                if not mouvement.chantier_depart_id and chantier_source:
+                    mouvement.chantier_depart_id = chantier_source.id
                 if chantier_source:
-                    mouvement.chantier_id = chantier_source.id 
-                
+                    mouvement.chantier_id = chantier_source.id
+
                 mouvement.type_mouvement = 'SORTIE'
                 mouvement.statut_validation = 'Validé'
                 mouvement.validateur_id = request.current_user.id
@@ -1171,6 +1244,8 @@ def create_app(config_name=None):
                     date=mouvement.date,
                     numero_bs_br_cj='',
                     chantier_id=chantier_beneficiaire_id,
+                    chantier_depart_id=mouvement.chantier_depart_id,
+                    chantier_arrivee_id=chantier_beneficiaire_id,
                     stock_id=stock_benef.id,
                     article_id=mouvement.article_id,
                     entree=mouvement.sortie,
@@ -1252,8 +1327,12 @@ def create_app(config_name=None):
             for mouvement in mouvements:
                 if mouvement.type_mouvement == 'RESERVATION':
                     chantier_beneficiaire_id = mouvement.chantier_id
-                    
-                    chantier_source = Chantier.query.filter_by(code='O23005').first()
+
+                    chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
+                    if not mouvement.chantier_arrivee_id:
+                        mouvement.chantier_arrivee_id = chantier_beneficiaire_id
+                    if not mouvement.chantier_depart_id and chantier_source:
+                        mouvement.chantier_depart_id = chantier_source.id
                     if chantier_source:
                         mouvement.chantier_id = chantier_source.id
                         
@@ -1294,6 +1373,8 @@ def create_app(config_name=None):
                         date=mouvement.date,
                         numero_bs_br_cj='',
                         chantier_id=chantier_beneficiaire_id,
+                        chantier_depart_id=mouvement.chantier_depart_id,
+                        chantier_arrivee_id=chantier_beneficiaire_id,
                         stock_id=stock_benef.id,
                         article_id=mouvement.article_id,
                         entree=mouvement.sortie,
@@ -1361,7 +1442,10 @@ def create_app(config_name=None):
             fichier_pj = data.get('fichier_pj', None)
             commentaire_global = data.get('commentaire', '')
             type_mouvement_global = data.get('type_mouvement', 'ENTREE')
-            
+            # ✅ Chantier de départ / d'arrivée (affichage) — niveau pièce, surchargeable par ligne
+            chantier_depart_global = data.get('chantier_depart_id')
+            chantier_arrivee_global = data.get('chantier_arrivee_id')
+
             if not date_mouvement: return jsonify({'error': 'Date requise'}), 400
             
             try:
@@ -1400,7 +1484,20 @@ def create_app(config_name=None):
                     sortie = float(mvt.get('sortie', 0))
                     
                     if entree == 0 and sortie == 0: erreurs.append({'ligne': idx + 1, 'erreur': 'Entrée ou sortie requise'}); continue
-                    
+                    if entree > 0 and sortie > 0: erreurs.append({'ligne': idx + 1, 'erreur': 'Une entrée OU une sortie, pas les deux'}); continue
+
+                    if type_mouvement_global == 'RESERVATION':
+                        type_effectif = 'RESERVATION'
+                    else:
+                        type_effectif = 'ENTREE' if entree > 0 else 'SORTIE'
+
+                    depart_id, arrivee_id, err = resolve_chantiers_mouvement(
+                        type_effectif, chantier_id,
+                        mvt.get('chantier_depart_id', chantier_depart_global),
+                        mvt.get('chantier_arrivee_id', chantier_arrivee_global)
+                    )
+                    if err: erreurs.append({'ligne': idx + 1, 'erreur': err}); continue
+
                     article = db.session.get(Article, article_id)
                     if not article: erreurs.append({'ligne': idx + 1, 'erreur': 'Article introuvable'}); continue
 
@@ -1409,7 +1506,7 @@ def create_app(config_name=None):
                     if type_mouvement_global == 'RESERVATION':
                         if sortie <= 0: erreurs.append({'ligne': idx + 1, 'erreur': 'Quantité de réservation requise'}); continue
                         
-                        chantier_source = Chantier.query.filter_by(code='O23005').first()
+                        chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
                         if not chantier_source:
                             erreurs.append({'ligne': idx + 1, 'erreur': 'Chantier source O23005 introuvable'}); continue
                         
@@ -1431,7 +1528,9 @@ def create_app(config_name=None):
 
                         mouvement = Mouvement(
                             date=date_obj, numero_bs_br_cj=numero_piece,
-                            chantier_id=chantier_id, stock_id=stock.id, article_id=article_id,
+                            chantier_id=chantier_id,
+                            chantier_depart_id=depart_id, chantier_arrivee_id=arrivee_id,
+                            stock_id=stock.id, article_id=article_id,
                             entree=None, sortie=sortie,
                             prix_unitaire=prix_unitaire, type_mouvement='RESERVATION',
                             utilisateur=get_current_user(), commentaire=commentaire_global,
@@ -1455,7 +1554,7 @@ def create_app(config_name=None):
                         if prix_unitaire <= 0: erreurs.append({'ligne': idx + 1, 'erreur': 'Prix unitaire requis'}); continue
                         
                         if not stock:
-                            erreurs.append({'ligne': idx + 1, 'erreur': 'Aucune fiche de stock existante pour cet article'}); continue
+                            erreurs.append({'ligne': idx + 1, 'erreur': "Aucune fiche de stock pour cet article sur le chantier d'arrivée"}); continue
                         
                         if stock.statut_validation == 'Validé':
                             val_actuelle = float(stock.quantite_finale or 0) * float(article.cout or 0)
@@ -1466,9 +1565,10 @@ def create_app(config_name=None):
                     mouvement = Mouvement(
                         date=date_obj, numero_bs_br_cj=numero_piece,
                         chantier_id=chantier_id,
+                        chantier_depart_id=depart_id, chantier_arrivee_id=arrivee_id,
                         stock_id=stock.id, article_id=article_id,
                         entree=entree if entree > 0 else None, sortie=sortie if sortie > 0 else None,
-                        prix_unitaire=prix_unitaire, type_mouvement=type_mouvement_global,
+                        prix_unitaire=prix_unitaire, type_mouvement=type_effectif,
                         utilisateur=get_current_user(), commentaire=commentaire_global,
                         fichier_pj=fichier_pj, statut_validation='Brouillon'
                     )
@@ -1529,13 +1629,22 @@ def create_app(config_name=None):
             type_mouvement = request.args.get('type_mouvement', '')
             
             mouvements = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement).all()
-            headers = ['Date Saisie', 'Date Mouvement', 'N° BS/BR/CJ', 'Code Chantier', 'Chantier', 'N° Fiche', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Commentaire', 'Créé le']
+            autorises = get_chantiers_autorises()
+            if autorises is not None:
+                mouvements = [m for m in mouvements if
+                              m.chantier_id in autorises or m.chantier_depart_id in autorises or m.chantier_arrivee_id in autorises]
+            headers = ['Date Saisie', 'Date Mouvement', 'N° BS/BR/CJ', 'Réf. Document', 'Code Chantier', 'Chantier', 'Chantier Départ', 'Chantier Arrivée', 'N° Fiche', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Commentaire', 'Créé le']
             rows = []
             for m in mouvements:
+                depart, arrivee = m.get_chantiers_depart_arrivee()
                 rows.append([
                     m.date_saisie.strftime('%d/%m/%Y %H:%M') if m.date_saisie else '',
                     m.date.strftime('%d/%m/%Y') if m.date else '',
-                    m.numero_bs_br_cj or '', m.chantier.code if m.chantier else '', m.chantier.nom if m.chantier else '',
+                    m.numero_bs_br_cj or '',
+                    (m.stock.reference_document or '') if m.stock else '',
+                    m.chantier.code if m.chantier else '', m.chantier.nom if m.chantier else '',
+                    f'{depart.code} - {depart.nom}' if depart else '',
+                    f'{arrivee.code} - {arrivee.nom}' if arrivee else '',
                     m.stock.numero_fiche if m.stock else '', m.article.reference_interne if m.article else '', m.article.nom if m.article else '',
                     m.type_mouvement or '', _num(m.entree), _num(m.sortie), _num(m.prix_unitaire),
                     m.statut_validation or '', m.fichier_pj or '', m.utilisateur or '', m.commentaire or '',

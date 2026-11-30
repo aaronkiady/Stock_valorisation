@@ -1,0 +1,96 @@
+Traceback (most recent call last):
+  File "/home/odoo/src/odoo/odoo/api.py", line 1013, in get
+    cache_value = field_cache[record._ids[0]]
+KeyError: 4
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/odoo/src/odoo/odoo/fields.py", line 1161, in __get__
+    value = env.cache.get(record, self)
+  File "/home/odoo/src/odoo/odoo/api.py", line 1020, in get
+    raise CacheMiss(record, field)
+odoo.exceptions.CacheMiss: 'hr.employee(4,).contracts_count'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/odoo/src/odoo/odoo/api.py", line 1013, in get
+    cache_value = field_cache[record._ids[0]]
+KeyError: 4
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/odoo/src/odoo/odoo/fields.py", line 1161, in __get__
+    value = env.cache.get(record, self)
+  File "/home/odoo/src/odoo/odoo/api.py", line 1020, in get
+    raise CacheMiss(record, field)
+odoo.exceptions.CacheMiss: 'hr.contract.history(4,).employee_id'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/odoo/src/odoo/odoo/http.py", line 1849, in _serve_db
+    return service_model.retrying(self._serve_ir_http, self.env)
+  File "/home/odoo/src/odoo/odoo/service/model.py", line 153, in retrying
+    result = func()
+  File "/home/odoo/src/odoo/odoo/http.py", line 1877, in _serve_ir_http
+    response = self.dispatcher.dispatch(rule.endpoint, args)
+  File "/home/odoo/src/odoo/odoo/http.py", line 2081, in dispatch
+    result = self.request.registry['ir.http']._dispatch(endpoint)
+  File "/home/odoo/src/odoo/odoo/addons/base/models/ir_http.py", line 154, in _dispatch
+    result = endpoint(**request.params)
+  File "/home/odoo/src/odoo/odoo/http.py", line 763, in route_wrapper
+    result = endpoint(self, *args, **params_ok)
+  File "/home/odoo/src/odoo/addons/web/controllers/dataset.py", line 43, in call_kw
+    return self._call_kw(model, method, args, kwargs)
+  File "/home/odoo/src/odoo/addons/web/controllers/dataset.py", line 34, in _call_kw
+    return call_kw(Model, method, args, kwargs)
+  File "/home/odoo/src/odoo/odoo/api.py", line 484, in call_kw
+    result = _call_kw_multi(method, model, args, kwargs)
+  File "/home/odoo/src/odoo/odoo/api.py", line 469, in _call_kw_multi
+    result = method(recs, *args, **kwargs)
+  File "/home/odoo/src/odoo/addons/hr/models/hr_employee.py", line 234, in read
+    return super(HrEmployeePrivate, self).read(fields, load=load)
+  File "/home/odoo/src/odoo/odoo/models.py", line 3038, in read
+    return self._read_format(fnames=fields, load=load)
+  File "/home/odoo/src/odoo/odoo/models.py", line 3219, in _read_format
+    vals[name] = convert(record[name], record, use_name_get)
+  File "/home/odoo/src/odoo/odoo/models.py", line 6007, in __getitem__
+    return self._fields[key].__get__(self, self.env.registry[self._name])
+  File "/home/odoo/src/odoo/odoo/fields.py", line 1222, in __get__
+    self.compute_value(recs)
+  File "/home/odoo/src/odoo/odoo/fields.py", line 1404, in compute_value
+    records._compute_field_value(self)
+  File "/home/odoo/src/odoo/addons/mail/models/mail_thread.py", line 403, in _compute_field_value
+    return super()._compute_field_value(field)
+  File "/home/odoo/src/odoo/odoo/models.py", line 4276, in _compute_field_value
+    fields.determine(field.compute, self)
+  File "/home/odoo/src/odoo/odoo/fields.py", line 98, in determine
+    return needle(*args)
+  File "/home/odoo/src/odoo/addons/hr_contract/models/hr_employee.py", line 71, in _compute_contracts_count
+    contract_history = contract_histories.filtered(lambda ch: ch.employee_id == employee)
+  File "/home/odoo/src/odoo/odoo/models.py", line 5496, in filtered
+    return self.browse([rec.id for rec in self if func(rec)])
+  File "/home/odoo/src/odoo/odoo/models.py", line 5496, in <listcomp>
+    return self.browse([rec.id for rec in self if func(rec)])
+  File "/home/odoo/src/odoo/addons/hr_contract/models/hr_employee.py", line 71, in <lambda>
+    contract_history = contract_histories.filtered(lambda ch: ch.employee_id == employee)
+  File "/home/odoo/src/odoo/odoo/fields.py", line 2831, in __get__
+    return super().__get__(records, owner)
+  File "/home/odoo/src/odoo/odoo/fields.py", line 1187, in __get__
+    recs._fetch_field(self)
+  File "/home/odoo/src/odoo/odoo/models.py", line 3245, in _fetch_field
+    self._read(fnames)
+  File "/home/odoo/src/odoo/odoo/models.py", line 3322, in _read
+    cr.execute(query_str, params + [sub_ids])
+  File "/home/odoo/src/odoo/odoo/sql_db.py", line 324, in execute
+    res = self._obj.execute(query, params)
+psycopg2.errors.UndefinedColumn: column hr_contract_history.time_credit does not exist
+LINE 1: ...istory"."contract_type_id" AS "contract_type_id", "hr_contra...
+                                                             ^
+
+
+The above server error caused the following client error:
+null
