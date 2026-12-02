@@ -35,6 +35,7 @@ export interface Chantier {
   code: string;
   nom: string;
   client?: string;
+  emplacement?: string | null; // ✅ NOUVEAU
   statut: 'Actif' | 'Inactif' | 'Clôturé';
   created_at?: string;
   date_creation?: string;
@@ -217,6 +218,7 @@ export interface ChantierFormData {
   code: string;
   nom: string;
   client?: string;
+  emplacement?: string;
   statut: 'Actif' | 'Inactif' | 'Clôturé';
 }
 

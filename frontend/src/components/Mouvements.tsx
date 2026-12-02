@@ -202,15 +202,16 @@ const Mouvements: React.FC = () => {
   // Formate l'affichage d'un chantier : Client - Code - Nom
   const formatChantier = (c?: Chantier | null) => {
     if (!c) return '-';
-    return `${c.client ? c.client + ' - ' : ''}${c.code} - ${c.nom}`;
+    return `${c.emplacement ? c.emplacement + ' - ' : ''}${c.client ? c.client + ' - ' : ''}${c.code} - ${c.nom}`;
   };
 
-  // Affichage compact dans le tableau : code en gras + nom
+  // Affichage dans le tableau : emplacement (gras) au-dessus du code chantier, puis le nom
   const renderChantierCell = (c?: Chantier | null) => {
     if (!c) return <span className="text-gray-400">-</span>;
     return (
       <div>
-        <p className="font-medium text-gray-900">{c.code}</p>
+        <p className="font-bold text-gray-900">{c.emplacement || '-'}</p>
+        <p className="font-normal text-gray-700">{c.code}</p>
         <p className="text-gray-500 text-xs">{c.nom}</p>
       </div>
     );
@@ -251,7 +252,7 @@ const Mouvements: React.FC = () => {
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
               <input
                 type="text" 
-                placeholder="N° pièce, réf. document, article, chantier..."
+                placeholder="N° pièce, réf. document, article, chantier, emplacement..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"

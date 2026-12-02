@@ -3,11 +3,12 @@
  * ✅ VERSION CORRIGÉE - Utilisation cohérente de l'API et recherche optimisée
  * ✅ Protection contre "chantiers.filter is not a function"
  * ✅ AJOUT DU CHAMP CLIENT
+ * ✅ AJOUT DU CHAMP EMPLACEMENT
  */
 import React, { useState, useEffect, useCallback } from 'react';
 import { Chantier } from '../types';
 import { chantiersApi } from '../services/api';
-import { Building2, Plus, Edit2, Trash2, Search, AlertCircle, X, User } from 'lucide-react';
+import { Building2, Plus, Edit2, Trash2, Search, AlertCircle, X } from 'lucide-react';
 import useDebounce from '../hooks/useDebounce';
 
 const ChantierManagement: React.FC = () => {
@@ -29,6 +30,7 @@ const ChantierManagement: React.FC = () => {
     code: '',
     nom: '',
     client: '', 
+    emplacement: '',
     statut: 'Actif' as 'Actif' | 'Inactif' | 'Clôturé'
   });
 
@@ -138,6 +140,7 @@ const ChantierManagement: React.FC = () => {
       code: chantier.code,
       nom: chantier.nom,
       client: chantier.client || '', // ✅ Récupération du client
+      emplacement: chantier.emplacement || '',
       statut: chantier.statut
     });
     setEditingId(chantier.id);
@@ -163,6 +166,7 @@ const ChantierManagement: React.FC = () => {
       code: '',
       nom: '',
       client: '', // ✅ Reset du client
+      emplacement: '',
       statut: 'Actif'
     });
     setEditingId(null);
@@ -250,7 +254,7 @@ const ChantierManagement: React.FC = () => {
           <Search className="text-gray-400" size={20} />
           <input
             type="text"
-            placeholder="Rechercher un chantier (code, nom, client)..."
+            placeholder="Rechercher un chantier (code, nom, client, emplacement)..."
             value={searchTerm}
             onChange={handleSearchChange}
             className="flex-1 px-3 py-2 border-0 focus:ring-0 focus:outline-none"
@@ -299,6 +303,9 @@ const ChantierManagement: React.FC = () => {
                   Client
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Emplacement
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Statut
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
@@ -312,7 +319,7 @@ const ChantierManagement: React.FC = () => {
             <tbody className="bg-white divide-y divide-gray-200">
               {!Array.isArray(chantiers) || chantiers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-gray-500">
+                  <td colSpan={7} className="px-6 py-12 text-center text-gray-500">
                     <Building2 className="mx-auto mb-2 text-gray-400" size={48} />
                     <p className="text-lg font-medium">
                       {!Array.isArray(chantiers) 
@@ -348,6 +355,9 @@ const ChantierManagement: React.FC = () => {
                     {/* ✅ AFFICHAGE DU CLIENT */}
                     <td className="px-6 py-4">
                       <span className="text-sm text-gray-600">{chantier.client || '-'}</span>
+                    </td>
+                    <td className="px-6 py-4">
+                      <span className="text-sm text-gray-600">{chantier.emplacement || '-'}</span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span
@@ -480,6 +490,20 @@ const ChantierManagement: React.FC = () => {
                   onChange={(e) => setFormData({ ...formData, client: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500"
                   placeholder="Ex: Société XYZ"
+                />
+              </div>
+
+              {/* ✅ NOUVEAU CHAMP EMPLACEMENT */}
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Emplacement
+                </label>
+                <input
+                  type="text"
+                  value={formData.emplacement}
+                  onChange={(e) => setFormData({ ...formData, emplacement: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500"
+                  placeholder="Ex: Ivato, Zone industrielle"
                 />
               </div>
 
