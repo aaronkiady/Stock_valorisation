@@ -352,7 +352,7 @@ class Mouvement(db.Model):
         if depart is None and arrivee is None:
             if self.type_mouvement == 'ENTREE':
                 arrivee = self.chantier
-            elif self.type_mouvement == 'SORTIE':
+            elif self.type_mouvement in ('SORTIE', 'CONSOMMATION'):
                 depart = self.chantier
             elif self.type_mouvement == 'RESERVATION':
                 depart = self.stock.chantier if self.stock else None
@@ -486,7 +486,7 @@ def get_mouvement_statistics():
         result = db.session.execute(text("""
             SELECT 
                 COALESCE(SUM(CASE WHEN type_mouvement = 'ENTREE' THEN entree ELSE 0 END), 0) as total_entrees,
-                COALESCE(SUM(CASE WHEN type_mouvement = 'SORTIE' THEN sortie ELSE 0 END), 0) as total_sorties,
+                COALESCE(SUM(CASE WHEN type_mouvement IN ('SORTIE', 'CONSOMMATION') THEN sortie ELSE 0 END), 0) as total_sorties,
                 COUNT(*) as total_mouvements
             FROM mouvements
             WHERE MONTH(date) = MONTH(CURRENT_DATE)

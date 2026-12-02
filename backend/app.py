@@ -209,6 +209,10 @@ def resolve_chantiers_mouvement(type_mouvement, chantier_id, depart_id=None, arr
         arrivee_id = chantier_id
     elif type_mouvement == 'SORTIE':
         depart_id = chantier_id
+    elif type_mouvement == 'CONSOMMATION':
+        # Consommation = sortie sans chantier d'arrivée
+        depart_id = chantier_id
+        arrivee_id = None
     else:  # ENTREE
         arrivee_id = chantier_id
 
@@ -1026,8 +1030,12 @@ def create_app(config_name=None):
             if entree > 0 and sortie > 0: return jsonify({'error': 'Une entrée OU une sortie, pas les deux'}), 400
             if entree > 0 and prix_unitaire <= 0: return jsonify({'error': 'Le prix unitaire est obligatoire pour une entrée'}), 400
 
+            if entree > 0: type_effectif = 'ENTREE'
+            elif type_mouvement_saisi == 'CONSOMMATION': type_effectif = 'CONSOMMATION'
+            else: type_effectif = 'SORTIE'
+
             depart_id, arrivee_id, err = resolve_chantiers_mouvement(
-                'ENTREE' if entree > 0 else 'SORTIE', data['chantier_id'],
+                type_effectif, data['chantier_id'],
                 data.get('chantier_depart_id'), data.get('chantier_arrivee_id')
             )
             if err: return jsonify({'error': err}), 400
@@ -1057,7 +1065,7 @@ def create_app(config_name=None):
                         qte_totale = float(stock.quantite_finale or 0) + entree
                         article.cout = (val_actuelle + val_entree) / qte_totale if qte_totale > 0 else 0
 
-            type_mouvement = 'ENTREE' if entree > 0 else 'SORTIE'
+            type_mouvement = type_effectif
 
             mouvement = Mouvement(
                 date=datetime.fromisoformat(data['date'].replace('Z', '+00:00')).date() if 'T' in data['date'] else datetime.strptime(data['date'], '%Y-%m-%d').date(),
@@ -1108,12 +1116,15 @@ def create_app(config_name=None):
 
                 mouvement.entree = entree if entree > 0 else None
                 mouvement.sortie = sortie if sortie > 0 else None
-                mouvement.type_mouvement = 'ENTREE' if entree > 0 else 'SORTIE'
+                if entree > 0:
+                    mouvement.type_mouvement = 'ENTREE'
+                elif mouvement.type_mouvement != 'CONSOMMATION':
+                    mouvement.type_mouvement = 'SORTIE'
                 
                 if data.get('prix_unitaire') is not None:
                     mouvement.prix_unitaire = float(data['prix_unitaire'])
 
-            if mouvement.type_mouvement == 'SORTIE':
+            if mouvement.type_mouvement in ('SORTIE', 'CONSOMMATION'):
                 stock = db.session.get(Stock, mouvement.stock_id)
                 if not stock or mouvement.sortie > stock.quantite_finale:
                     return jsonify({'error': f'Stock insuffisant. Disponible: {stock.quantite_finale if stock else 0}'}), 400
@@ -1499,8 +1510,12 @@ def create_app(config_name=None):
 
                     if type_mouvement_global == 'RESERVATION':
                         type_effectif = 'RESERVATION'
+                    elif entree > 0:
+                        type_effectif = 'ENTREE'
+                    elif type_mouvement_global == 'CONSOMMATION':
+                        type_effectif = 'CONSOMMATION'  # fonctionne comme une SORTIE sans arrivée
                     else:
-                        type_effectif = 'ENTREE' if entree > 0 else 'SORTIE'
+                        type_effectif = 'SORTIE'
 
                     depart_id, arrivee_id, err = resolve_chantiers_mouvement(
                         type_effectif, chantier_id,
@@ -1789,7 +1804,7 @@ def create_app(config_name=None):
             result = db.session.execute(text("""
                 SELECT c.nom as chantier,
                     COALESCE(SUM(CASE WHEN m.type_mouvement = 'ENTREE' THEN m.entree ELSE 0 END), 0) as entrees,
-                    COALESCE(SUM(CASE WHEN m.type_mouvement = 'SORTIE' THEN m.sortie ELSE 0 END), 0) as sorties
+                    COALESCE(SUM(CASE WHEN m.type_mouvement IN ('SORTIE', 'CONSOMMATION') THEN m.sortie ELSE 0 END), 0) as sorties
                 FROM chantiers c
                 LEFT JOIN stocks s ON c.id = s.chantier_id
                 LEFT JOIN mouvements m ON s.id = m.stock_id AND m.statut_validation = 'Validé'
@@ -2084,7 +2099,7 @@ def create_app(config_name=None):
                 Mouvement.chantier_id,
                 func.sum(Mouvement.sortie).label('total_qte_sortie'),
                 func.sum(Mouvement.sortie * Mouvement.prix_unitaire).label('total_cout_sortie')
-            ).filter(Mouvement.statut_validation == 'Validé', Mouvement.type_mouvement.in_(['SORTIE', 'RESERVATION']))\
+            ).filter(Mouvement.statut_validation == 'Validé', Mouvement.type_mouvement.in_(['SORTIE', 'CONSOMMATION', 'RESERVATION']))\
              .group_by(Mouvement.chantier_id).all()
 
             sorties_map = {r.chantier_id: {'qte': float(r.total_qte_sortie or 0), 'cout': float(r.total_cout_sortie or 0)} for r in sorties_query}
@@ -2171,7 +2186,7 @@ def create_app(config_name=None):
                 Mouvement.chantier_id,
                 func.sum(Mouvement.sortie).label('qte'),
                 func.sum(Mouvement.sortie * Mouvement.prix_unitaire).label('cout')
-            ).filter(Mouvement.statut_validation == 'Validé', Mouvement.type_mouvement.in_(['SORTIE', 'RESERVATION']))\
+            ).filter(Mouvement.statut_validation == 'Validé', Mouvement.type_mouvement.in_(['SORTIE', 'CONSOMMATION', 'RESERVATION']))\
              .group_by(Mouvement.chantier_id).all()
             sorties_map = {r.chantier_id: (float(r.qte or 0), float(r.cout or 0)) for r in sorties_query}
 
