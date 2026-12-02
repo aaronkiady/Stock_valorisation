@@ -66,7 +66,7 @@ export interface Stock {
   article?: Article;
 }
 
-export type TypeMouvement = 'ENTREE' | 'SORTIE' | 'RESERVATION';
+export type TypeMouvement = 'ENTREE' | 'SORTIE' | 'RESERVATION' | 'CONSOMMATION';
 
 export interface Mouvement {
   id: number;

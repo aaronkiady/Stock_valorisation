@@ -283,6 +283,7 @@ const Mouvements: React.FC = () => {
               <option value="ENTREE">Entrée</option>
               <option value="SORTIE">Sortie</option>
               <option value="RESERVATION">Réservation</option>
+              <option value="CONSOMMATION">Consommation</option>
             </select>
           </div>
 
@@ -389,7 +390,7 @@ const Mouvements: React.FC = () => {
                     </div>
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap">
-                    <span className={`px-2 py-1 rounded text-xs font-semibold ${m.type_mouvement === 'ENTREE' ? 'bg-blue-100 text-blue-800' : m.type_mouvement === 'SORTIE' ? 'bg-orange-100 text-orange-800' : 'bg-purple-100 text-purple-800'}`}>
+                    <span className={`px-2 py-1 rounded text-xs font-semibold ${m.type_mouvement === 'ENTREE' ? 'bg-blue-100 text-blue-800' : m.type_mouvement === 'SORTIE' ? 'bg-orange-100 text-orange-800' : m.type_mouvement === 'CONSOMMATION' ? 'bg-pink-100 text-pink-800' : 'bg-purple-100 text-purple-800'}`}>
                       {m.type_mouvement}
                     </span>
                   </td>
