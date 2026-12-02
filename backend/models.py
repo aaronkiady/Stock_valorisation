@@ -139,6 +139,7 @@ class Chantier(db.Model):
     code = db.Column(db.String(50), unique=True, nullable=False, index=True)
     nom = db.Column(db.String(255), nullable=False)
     client = db.Column(db.String(255), nullable=True)
+    emplacement = db.Column(db.String(255), nullable=True)  # ✅ NOUVEAU
     statut = db.Column(db.String(20), default='Actif')
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -156,6 +157,7 @@ class Chantier(db.Model):
             'code': self.code,
             'nom': self.nom,
             'client': self.client,
+            'emplacement': self.emplacement,
             'statut': self.statut,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None

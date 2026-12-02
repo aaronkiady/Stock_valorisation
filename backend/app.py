@@ -26,7 +26,9 @@ except ImportError:
 
 from config import get_config
 
-# Code du chantier source des réservations
+# Ancien chantier source unique des réservations : utilisé UNIQUEMENT si aucun
+# chantier de départ n'est fourni (compatibilité). La réservation peut désormais
+# se faire depuis n'importe quel chantier.
 CHANTIER_SOURCE_RESERVATION = 'O23005'
 
 # ==================================================================
@@ -87,7 +89,8 @@ def build_stocks_query(search='', chantier_id=None, statut_validation=None, date
             Article.nom.ilike(search_term),
             Article.reference_interne.ilike(search_term),
             Chantier.code.ilike(search_term),
-            Chantier.nom.ilike(search_term)
+            Chantier.nom.ilike(search_term),
+            Chantier.emplacement.ilike(search_term)
         ))
     if chantier_id:
         query = query.filter(Stock.chantier_id == chantier_id)
@@ -126,8 +129,10 @@ def build_mouvements_query(search='', chantier_id=None, date_debut='', date_fin=
             Chantier.nom.ilike(search_term),
             ChantierDepart.code.ilike(search_term),
             ChantierDepart.nom.ilike(search_term),
+            ChantierDepart.emplacement.ilike(search_term),
             ChantierArrivee.code.ilike(search_term),
             ChantierArrivee.nom.ilike(search_term),
+            ChantierArrivee.emplacement.ilike(search_term),
             Article.reference_interne.ilike(search_term),
             Article.nom.ilike(search_term)
         ))
@@ -188,7 +193,7 @@ def resolve_chantiers_mouvement(type_mouvement, chantier_id, depart_id=None, arr
     Le chantier "opérationnel" (chantier_id) reste celui utilisé pour les calculs :
       - ENTREE      : arrivée = chantier_id, départ = libre (optionnel)
       - SORTIE      : départ  = chantier_id, arrivée = libre (optionnel)
-      - RESERVATION : départ  = chantier source O23005, arrivée = chantier bénéficiaire (chantier_id)
+      - RESERVATION : départ  = chantier source choisi (n'importe quel chantier), arrivée = bénéficiaire (chantier_id)
     Retourne (depart_id, arrivee_id, erreur)
     """
     chantier_id = _to_int_or_none(chantier_id)
@@ -196,8 +201,11 @@ def resolve_chantiers_mouvement(type_mouvement, chantier_id, depart_id=None, arr
     arrivee_id = _to_int_or_none(arrivee_id)
 
     if type_mouvement == 'RESERVATION':
-        source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
-        depart_id = source.id if source else None
+        if not depart_id:
+            ancien = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
+            depart_id = ancien.id if ancien else None
+        if not depart_id:
+            return None, None, 'Chantier source (départ) requis pour une réservation'
         arrivee_id = chantier_id
     elif type_mouvement == 'SORTIE':
         depart_id = chantier_id
@@ -558,7 +566,8 @@ def create_app(config_name=None):
                 query = query.filter(db.or_(
                     Chantier.code.ilike(search_term), 
                     Chantier.nom.ilike(search_term),
-                    Chantier.client.ilike(search_term)
+                    Chantier.client.ilike(search_term),
+                    Chantier.emplacement.ilike(search_term)
                 ))
             paginated = query.order_by(Chantier.code).paginate(page=page, per_page=per_page, error_out=False)
             return jsonify({
@@ -580,6 +589,7 @@ def create_app(config_name=None):
                 code=data['code'], 
                 nom=data['nom'], 
                 client=data.get('client', ''), 
+                emplacement=data.get('emplacement', ''),
                 statut=data.get('statut', 'Actif')
             )
             db.session.add(chantier)
@@ -602,6 +612,7 @@ def create_app(config_name=None):
             if data.get('code'): chantier.code = data['code']
             if data.get('nom'): chantier.nom = data['nom']
             if 'client' in data: chantier.client = data['client']
+            if 'emplacement' in data: chantier.emplacement = data['emplacement']
             if 'statut' in data: chantier.statut = data['statut']
             db.session.commit()
             log_audit(get_current_user(), 'UPDATE', 'chantiers', chantier.id, old_values=old_values, new_values=chantier.to_dict(), ip_address=get_client_ip())
@@ -963,24 +974,23 @@ def create_app(config_name=None):
                 if not data.get('chantier_id'): return jsonify({'error': 'Chantier bénéficiaire requis'}), 400
                 if sortie <= 0: return jsonify({'error': 'Quantité de réservation requise'}), 400
                 
-                chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
-                if not chantier_source:
-                    return jsonify({'error': 'Le chantier source O23005 est introuvable. Veuillez le créer.'}), 404
+                depart_id, arrivee_id, err = resolve_chantiers_mouvement(
+                    'RESERVATION', data.get('chantier_id'), data.get('chantier_depart_id')
+                )
+                if err: return jsonify({'error': err}), 400
+                chantier_source = db.session.get(Chantier, depart_id)
                 
                 stock = Stock.query.filter_by(chantier_id=chantier_source.id, article_id=data['article_id']).first()
                 if not stock:
-                    return jsonify({'error': 'Aucun stock existant sur le chantier O23005 pour cet article.'}), 400
+                    return jsonify({'error': f'Aucun stock existant sur le chantier {chantier_source.code} pour cet article.'}), 400
                 if stock.statut_validation != 'Validé':
-                    return jsonify({'error': 'Le stock du chantier O23005 doit être validé.'}), 400
+                    return jsonify({'error': f'Le stock du chantier {chantier_source.code} doit être validé.'}), 400
                 if sortie > stock.quantite_finale:
-                    return jsonify({'error': f'Stock insuffisant sur O23005 ! Disponible: {stock.quantite_finale} {stock.unite}'}), 400
+                    return jsonify({'error': f'Stock insuffisant sur {chantier_source.code} ! Disponible: {stock.quantite_finale} {stock.unite}'}), 400
 
                 article = db.session.get(Article, data['article_id'])
                 prix_unitaire = float(article.cout or 0)
                 if prix_unitaire <= 0: return jsonify({'error': 'CMUP à 0, impossible de valoriser la réservation'}), 400
-
-                depart_id, arrivee_id, err = resolve_chantiers_mouvement('RESERVATION', data.get('chantier_id'))
-                if err: return jsonify({'error': err}), 400
 
                 stock.quantite_finale = float(stock.quantite_finale or 0) - sortie
                 stock.sortie = float(stock.sortie or 0) + sortie
@@ -1197,7 +1207,8 @@ def create_app(config_name=None):
             if mouvement.type_mouvement == 'RESERVATION':
                 chantier_beneficiaire_id = mouvement.chantier_id
 
-                chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
+                # Chantier source = chantier de la fiche de stock réservée
+                chantier_source = mouvement.stock.chantier if mouvement.stock else None
                 # Conserver départ/arrivée pour l'affichage (anciens mouvements sans ces colonnes)
                 if not mouvement.chantier_arrivee_id:
                     mouvement.chantier_arrivee_id = chantier_beneficiaire_id
@@ -1328,7 +1339,7 @@ def create_app(config_name=None):
                 if mouvement.type_mouvement == 'RESERVATION':
                     chantier_beneficiaire_id = mouvement.chantier_id
 
-                    chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
+                    chantier_source = mouvement.stock.chantier if mouvement.stock else None
                     if not mouvement.chantier_arrivee_id:
                         mouvement.chantier_arrivee_id = chantier_beneficiaire_id
                     if not mouvement.chantier_depart_id and chantier_source:
@@ -1506,14 +1517,13 @@ def create_app(config_name=None):
                     if type_mouvement_global == 'RESERVATION':
                         if sortie <= 0: erreurs.append({'ligne': idx + 1, 'erreur': 'Quantité de réservation requise'}); continue
                         
-                        chantier_source = Chantier.query.filter_by(code=CHANTIER_SOURCE_RESERVATION).first()
-                        if not chantier_source:
-                            erreurs.append({'ligne': idx + 1, 'erreur': 'Chantier source O23005 introuvable'}); continue
+                        chantier_source = db.session.get(Chantier, depart_id)
+                        code_src = chantier_source.code
                         
                         stock = Stock.query.filter_by(chantier_id=chantier_source.id, article_id=article_id).first()
-                        if not stock: erreurs.append({'ligne': idx + 1, 'erreur': 'Aucun stock sur O23005'}); continue
-                        if stock.statut_validation != 'Validé': erreurs.append({'ligne': idx + 1, 'erreur': 'Stock O23005 non validé'}); continue
-                        if sortie > stock.quantite_finale: erreurs.append({'ligne': idx + 1, 'erreur': f'Stock insuffisant sur O23005 (dispo: {stock.quantite_finale})'}); continue
+                        if not stock: erreurs.append({'ligne': idx + 1, 'erreur': f'Aucun stock sur {code_src}'}); continue
+                        if stock.statut_validation != 'Validé': erreurs.append({'ligne': idx + 1, 'erreur': f'Stock {code_src} non validé'}); continue
+                        if sortie > stock.quantite_finale: erreurs.append({'ligne': idx + 1, 'erreur': f'Stock insuffisant sur {code_src} (dispo: {stock.quantite_finale})'}); continue
                         
                         prix_unitaire = float(article.cout or 0)
                         if prix_unitaire <= 0: erreurs.append({'ligne': idx + 1, 'erreur': 'CMUP à 0'}); continue
