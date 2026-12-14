@@ -23,14 +23,12 @@ class User(db.Model):
     password = db.Column(db.String(255), nullable=False)
     email = db.Column(db.String(100), unique=True, nullable=False, index=True)
     full_name = db.Column(db.String(100), nullable=False)
-    # ✅ AJOUT DES NOUVEAUX RÔLES
     role = db.Column(db.String(20), nullable=False, default='user')  # admin | RespStock | user | magasinier | RespChantier
     is_active = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     last_login = db.Column(db.DateTime, nullable=True)
     
-    # ✅ Relation avec les chantiers
     chantiers = db.relationship('UserChantier', back_populates='user', lazy='dynamic')
     
     def set_password(self, password):
@@ -49,7 +47,7 @@ class User(db.Model):
             'is_active': self.is_active,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'last_login': self.last_login.isoformat() if self.last_login else None,
-            'chantiers': [uc.chantier_id for uc in self.chantiers.all()] # ✅ Liste des IDs de chantiers
+            'chantiers': [uc.chantier_id for uc in self.chantiers.all()]
         }
 
 
@@ -139,20 +137,41 @@ class Chantier(db.Model):
     code = db.Column(db.String(50), unique=True, nullable=False, index=True)
     nom = db.Column(db.String(255), nullable=False)
     client = db.Column(db.String(255), nullable=True)
-    emplacement = db.Column(db.String(255), nullable=True)  # ✅ NOUVEAU
+    emplacement = db.Column(db.String(255), nullable=True)
     statut = db.Column(db.String(20), default='Actif')
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     
     stocks = db.relationship('Stock', back_populates='chantier', lazy='dynamic')
-    # ✅ foreign_keys obligatoire : la table mouvements a maintenant 3 clés vers chantiers
+    
     mouvements = db.relationship(
         'Mouvement', back_populates='chantier', lazy='dynamic',
         foreign_keys='Mouvement.chantier_id'
     )
 
-    def to_dict(self):
-        return {
+    # Rôles affichés comme "équipe" d'un chantier
+    ROLES_EQUIPE = ('RespChantier', 'magasinier')
+
+    def get_equipe(self):
+        """Magasiniers et responsables assignés à ce chantier (via user_chantiers)."""
+        users = [uc.user for uc in self.users_assigned if uc.user and uc.user.role in self.ROLES_EQUIPE]
+        return Chantier.format_equipe(users)
+
+    @staticmethod
+    def format_equipe(users):
+        # Responsables d'abord, puis magasiniers, puis par nom
+        users = sorted(users, key=lambda u: (Chantier.ROLES_EQUIPE.index(u.role), (u.full_name or u.username or '').lower()))
+        return [{
+            'id': u.id,
+            'username': u.username,
+            'full_name': u.full_name,
+            'email': u.email,
+            'role': u.role,
+            'is_active': u.is_active,
+        } for u in users]
+
+    def to_dict(self, include_equipe=False, equipe=None):
+        result = {
             'id': self.id,
             'code': self.code,
             'nom': self.nom,
@@ -162,6 +181,11 @@ class Chantier(db.Model):
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None
         }
+        if equipe is not None:
+            result['equipe'] = equipe
+        elif include_equipe:
+            result['equipe'] = self.get_equipe()
+        return result
 
 
 # ==================================================================
@@ -178,6 +202,8 @@ class Stock(db.Model):
     article_id = db.Column(db.Integer, db.ForeignKey('articles.id'), nullable=False, index=True)
     unite = db.Column(db.String(50))
     quantite_initiale = db.Column(db.Numeric(12, 2), default=0.0)
+    # ✅ NOUVEAU CHAMP
+    quantite_inventoriee = db.Column(db.Numeric(12, 2), default=0.0)
     
     entree = db.Column(db.Numeric(12, 2), default=0.0)
     sortie = db.Column(db.Numeric(12, 2), default=0.0)
@@ -260,6 +286,9 @@ class Stock(db.Model):
         self.updated_at = datetime.utcnow()
     
     def to_dict(self, include_article=True, include_chantier=True):
+        q_init = float(self.quantite_initiale) if self.quantite_initiale else 0.0
+        q_inv = float(self.quantite_inventoriee) if self.quantite_inventoriee else 0.0
+        
         result = {
             'id': self.id,
             'numero_fiche': self.numero_fiche,
@@ -267,7 +296,10 @@ class Stock(db.Model):
             'chantier_id': self.chantier_id,
             'article_id': self.article_id,
             'unite': self.unite,
-            'quantite_initiale': float(self.quantite_initiale) if self.quantite_initiale else 0.0,
+            'quantite_initiale': q_init,
+            'quantite_inventoriee': q_inv,
+            # ✅ Écart = Qté initiale - Qté inventoriée ; forcé à 0 une fois le stock validé
+            'ecart': 0.0 if self.statut_validation == 'Validé' else q_init - q_inv,
             'entree': float(self.entree) if self.entree else 0.0,
             'sortie': float(self.sortie) if self.sortie else 0.0,
             'quantite_finale': float(self.quantite_finale) if self.quantite_finale else 0.0,
@@ -305,9 +337,7 @@ class Mouvement(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     date = db.Column(db.Date, nullable=False, index=True)
     numero_bs_br_cj = db.Column(db.String(100))
-    # chantier_id = chantier "opérationnel" (celui dont le stock est impacté) — inchangé
     chantier_id = db.Column(db.Integer, db.ForeignKey('chantiers.id'), index=True)
-    # ✅ NOUVEAU : informations d'affichage (aucun impact sur les calculs)
     chantier_depart_id = db.Column(db.Integer, db.ForeignKey('chantiers.id'), nullable=True, index=True)
     chantier_arrivee_id = db.Column(db.Integer, db.ForeignKey('chantiers.id'), nullable=True, index=True)
     stock_id = db.Column(db.Integer, db.ForeignKey('stocks.id'), nullable=False, index=True)
@@ -318,6 +348,7 @@ class Mouvement(db.Model):
     type_mouvement = db.Column(db.String(20))
     utilisateur = db.Column(db.String(100))
     commentaire = db.Column(db.Text)
+    tache = db.Column(db.String(255), nullable=True)  # ✅ Tâche (mouvements de type CONSOMMATION)
     
     date_saisie = db.Column(db.DateTime, default=datetime.utcnow, index=True)
     fichier_pj = db.Column(db.String(255), nullable=True)
@@ -340,13 +371,6 @@ class Mouvement(db.Model):
     )
 
     def get_chantiers_depart_arrivee(self):
-        """
-        Retourne (chantier_depart, chantier_arrivee) en objets Chantier.
-        Pour les anciens mouvements (colonnes vides), on déduit depuis le type :
-          - ENTREE      -> arrivée = chantier
-          - SORTIE      -> départ  = chantier
-          - RESERVATION -> départ  = chantier du stock source, arrivée = chantier bénéficiaire
-        """
         depart = self.chantier_depart
         arrivee = self.chantier_arrivee
         if depart is None and arrivee is None:
@@ -378,6 +402,7 @@ class Mouvement(db.Model):
             'type_mouvement': self.type_mouvement,
             'utilisateur': self.utilisateur,
             'commentaire': self.commentaire,
+            'tache': self.tache,
             'fichier_pj': self.fichier_pj,
             'statut_validation': self.statut_validation,
             'date_validation': self.date_validation.isoformat() if self.date_validation else None,

@@ -210,9 +210,8 @@ def resolve_chantiers_mouvement(type_mouvement, chantier_id, depart_id=None, arr
     elif type_mouvement == 'SORTIE':
         depart_id = chantier_id
     elif type_mouvement == 'CONSOMMATION':
-        # Consommation = sortie sans chantier d'arrivée
+        # Consommation = fonctionne comme une sortie ; arrivée optionnelle
         depart_id = chantier_id
-        arrivee_id = None
     else:  # ENTREE
         arrivee_id = chantier_id
 
@@ -249,6 +248,7 @@ def create_app(config_name=None):
                  "http://192.168.2.15:3000", "http://192.168.2.15:5880",
                  "http://192.168.2.*:3000", "http://192.168.2.*:5880",
                  "http://10.10.100.*:3000", "http://10.10.100.*:5880",
+                 "http://41.188.51.242:3000", "http://41.188.51.242:5880",
              ],
              "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
              "allow_headers": ["Content-Type", "Authorization", "X-User", "X-Requested-With"],
@@ -490,7 +490,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
     
     @app.route('/api/articles', methods=['POST'])
-    @admin_required
+    @roles_required('admin', 'RespStock')
     def create_article():
         try:
             data = request.json
@@ -574,15 +574,42 @@ def create_app(config_name=None):
                     Chantier.emplacement.ilike(search_term)
                 ))
             paginated = query.order_by(Chantier.code).paginate(page=page, per_page=per_page, error_out=False)
+
+            # ✅ Équipe (magasiniers + responsables) de chaque chantier, en une seule requête
+            ids = [c.id for c in paginated.items]
+            equipes = {cid: [] for cid in ids}
+            if ids:
+                lignes = db.session.query(UserChantier.chantier_id, User)\
+                    .join(User, UserChantier.user_id == User.id)\
+                    .filter(UserChantier.chantier_id.in_(ids), User.role.in_(Chantier.ROLES_EQUIPE)).all()
+                users_par_chantier = {cid: [] for cid in ids}
+                for cid, u in lignes:
+                    users_par_chantier[cid].append(u)
+                equipes = {cid: Chantier.format_equipe(us) for cid, us in users_par_chantier.items()}
+
             return jsonify({
-                'chantiers': [c.to_dict() for c in paginated.items],
+                'chantiers': [c.to_dict(equipe=equipes.get(c.id, [])) for c in paginated.items],
                 'total': paginated.total, 'pages': paginated.pages, 'current_page': page
             }), 200
         except Exception as e:
             return jsonify({'error': str(e)}), 500
     
+    @app.route('/api/chantiers/<int:chantier_id>', methods=['GET', 'OPTIONS'])
+    @token_required
+    def get_chantier_by_id(chantier_id):
+        if request.method == 'OPTIONS': return jsonify({'status': 'ok'}), 200
+        try:
+            chantier = db.session.get(Chantier, chantier_id)
+            if not chantier: return jsonify({'error': 'Chantier introuvable'}), 404
+            autorises = get_chantiers_autorises()
+            if autorises is not None and chantier.id not in autorises:
+                return jsonify({'error': "Vous n'avez pas accès à ce chantier"}), 403
+            return jsonify(chantier.to_dict(include_equipe=True)), 200
+        except Exception as e:
+            return jsonify({'error': str(e)}), 500
+
     @app.route('/api/chantiers', methods=['POST'])
-    @admin_required
+    @roles_required('admin', 'RespStock')
     def create_chantier():
         try:
             data = request.json
@@ -661,8 +688,11 @@ def create_app(config_name=None):
 
             query = build_stocks_query(search, chantier_id, statut_validation, date_debut, date_fin)
             
+            # Sans chantier précis : seulement les chantiers autorisés.
+            # Avec un chantier précis (ex. stock source d'une réservation, disponible d'un chantier
+            # dans la saisie de mouvement) : lecture autorisée pour tous.
             autorises = get_chantiers_autorises()
-            if autorises is not None:
+            if autorises is not None and not chantier_id:
                 query = query.filter(Stock.chantier_id.in_(autorises))
 
             paginated = query.paginate(page=page, per_page=per_page, error_out=False)
@@ -735,9 +765,11 @@ def create_app(config_name=None):
                     return jsonify({'message': 'Une fiche existe déjà pour cet article sur ce chantier', 'stock': existing.to_dict()}), 200
                 
                 nouvelle_qte = float(data.get('quantite_initiale', 0))
+                nouvelle_qte_inv = float(data.get('quantite_inventoriee', 0))
                 nouveau_prix = float(data.get('prix_unitaire', 0))
                 
                 existing.quantite_initiale = nouvelle_qte
+                existing.quantite_inventoriee = nouvelle_qte_inv
                 existing.quantite_finale = nouvelle_qte
                 existing.prix_unitaire = nouveau_prix
                 existing.prix_total = nouvelle_qte * nouveau_prix
@@ -761,6 +793,7 @@ def create_app(config_name=None):
             
             prix_initial = float(data.get('prix_unitaire', 0)) if not is_quick else 0.0
             quantite_initiale = float(data.get('quantite_initiale', 0)) if not is_quick else 0.0
+            quantite_inventoriee = float(data.get('quantite_inventoriee', 0) or 0) if not is_quick else 0.0
             date_inv = None
             if not is_quick and data.get('date_inventaire'):
                 try: date_inv = datetime.strptime(data['date_inventaire'], '%Y-%m-%d').date()
@@ -773,6 +806,7 @@ def create_app(config_name=None):
                 article_id=data['article_id'],
                 unite=data.get('unite', article.unite_mesure),
                 quantite_initiale=quantite_initiale, 
+                quantite_inventoriee=quantite_inventoriee,
                 prix_unitaire=prix_initial,
                 date_inventaire=date_inv, 
                 reference_document=data.get('reference_document', ''),
@@ -817,6 +851,7 @@ def create_app(config_name=None):
                 except ValueError: pass
             
             if data.get('quantite_initiale') is not None: stock.quantite_initiale = float(data['quantite_initiale'])
+            if data.get('quantite_inventoriee') is not None: stock.quantite_inventoriee = float(data['quantite_inventoriee'] or 0)
             
             if data.get('article_id') and data['article_id'] != stock.article_id:
                 article = db.session.get(Article, data['article_id'])
@@ -848,6 +883,43 @@ def create_app(config_name=None):
             db.session.rollback()
             return jsonify({'error': str(e)}), 500
     
+    def _valider_stock(stock):
+        """Valide une fiche de stock (même logique pour la validation unitaire et en masse).
+        ✅ Quantité initiale = quantité actuelle = QUANTITÉ INVENTORIÉE ; la quantité inventoriée repasse à 0.
+        Ne commit pas : l'appelant gère la transaction. Retourne l'article à recalculer."""
+        stock.statut_validation = 'Validé'
+        stock.validateur_id = request.current_user.id
+        stock.date_validation = datetime.utcnow()
+
+        qte_inventoriee = float(stock.quantite_inventoriee or 0)
+        prix = float(stock.prix_unitaire or 0)
+        # ✅ La quantité inventoriée devient la quantité initiale ET la quantité actuelle,
+        #    puis la quantité inventoriée est remise à 0
+        stock.quantite_initiale = qte_inventoriee
+        stock.quantite_finale = qte_inventoriee
+        stock.quantite_inventoriee = 0
+        stock.prix_total = qte_inventoriee * prix
+        stock.statut = compute_stock_statut(qte_inventoriee)
+
+        if qte_inventoriee > 0:
+            mouvement_initial = Mouvement(
+                date=stock.date_inventaire or datetime.utcnow().date(),
+                numero_bs_br_cj='',
+                chantier_id=stock.chantier_id,
+                chantier_arrivee_id=stock.chantier_id,
+                stock_id=stock.id,
+                article_id=stock.article_id,
+                entree=qte_inventoriee,
+                sortie=None,
+                prix_unitaire=stock.prix_unitaire,
+                type_mouvement='ENTREE',
+                utilisateur=get_current_user(),
+                commentaire="Entrée automatique (Validation d'inventaire - quantité inventoriée)",
+                statut_validation='Validé'
+            )
+            db.session.add(mouvement_initial)
+        return stock.article
+
     @app.route('/api/stocks/<int:stock_id>/validate', methods=['PUT', 'OPTIONS'])
     @roles_required(*VALIDATEURS)
     def validate_stock(stock_id):
@@ -856,30 +928,9 @@ def create_app(config_name=None):
             stock = db.session.get(Stock, stock_id)
             if not stock: return jsonify({'error': 'Stock introuvable'}), 404
             if stock.statut_validation == 'Validé': return jsonify({'error': 'Déjà validé'}), 400
-            
-            stock.statut_validation = 'Validé'
-            stock.validateur_id = request.current_user.id
-            stock.date_validation = datetime.utcnow()
-            
-            if float(stock.quantite_initiale) > 0:
-                mouvement_initial = Mouvement(
-                    date=stock.date_inventaire or datetime.utcnow().date(),
-                    numero_bs_br_cj='',
-                    chantier_id=stock.chantier_id,
-                    chantier_arrivee_id=stock.chantier_id,
-                    stock_id=stock.id,
-                    article_id=stock.article_id,
-                    entree=stock.quantite_initiale,
-                    sortie=None,
-                    prix_unitaire=stock.prix_unitaire,
-                    type_mouvement='ENTREE',
-                    utilisateur=get_current_user(),
-                    commentaire="Entrée automatique (Validation d'inventaire)",
-                    statut_validation='Validé'
-                )
-                db.session.add(mouvement_initial)
 
-            if stock.article: stock.article.recalculer_cmup()
+            article = _valider_stock(stock)
+            if article: article.recalculer_cmup()
             db.session.commit()
             log_audit(get_current_user(), 'VALIDATE', 'stocks', stock.id, ip_address=get_client_ip())
             db.session.commit()
@@ -887,7 +938,52 @@ def create_app(config_name=None):
         except Exception as e:
             db.session.rollback()
             return jsonify({'error': str(e)}), 500
-    
+
+    @app.route('/api/stocks/validate-batch', methods=['PUT', 'OPTIONS'])
+    @roles_required('admin', 'RespStock')
+    def validate_stocks_batch():
+        """✅ Validation en masse : valide toutes les fiches en Brouillon correspondant aux filtres
+        (mêmes filtres que la liste des stocks : search, chantier_id, date_debut, date_fin)."""
+        if request.method == 'OPTIONS': return jsonify({'status': 'ok'}), 200
+        try:
+            data = request.json or {}
+            search = (data.get('search') or '').strip()
+            chantier_id = _to_int_or_none(data.get('chantier_id'))
+            date_debut = data.get('date_debut') or ''
+            date_fin = data.get('date_fin') or ''
+            statut_filtre = data.get('statut_validation') or ''
+
+            # Filtre « Validé » choisi : rien à valider
+            if statut_filtre and statut_filtre != 'Brouillon':
+                return jsonify({'message': 'Aucun stock en brouillon dans ce filtre', 'valides': 0, 'ids': []}), 200
+
+            stocks = build_stocks_query(search, chantier_id, 'Brouillon', date_debut, date_fin).all()
+            if not stocks:
+                return jsonify({'message': 'Aucun stock en brouillon dans ce filtre', 'valides': 0, 'ids': []}), 200
+
+            articles = {}
+            for stock in stocks:
+                article = _valider_stock(stock)
+                if article: articles[article.id] = article
+
+            db.session.flush()
+            # CMUP recalculé une seule fois par article concerné (après ajout des entrées initiales)
+            for article in articles.values():
+                article.recalculer_cmup()
+
+            db.session.commit()
+            ids = [s.id for s in stocks]
+            log_audit(get_current_user(), 'VALIDATE_BATCH', 'stocks', 0,
+                      new_values={'filtres': {'search': search, 'chantier_id': chantier_id,
+                                              'date_debut': date_debut, 'date_fin': date_fin},
+                                  'nb_stocks': len(ids), 'ids': ids},
+                      ip_address=get_client_ip())
+            db.session.commit()
+            return jsonify({'message': f'{len(ids)} stock(s) validé(s) avec succès', 'valides': len(ids), 'ids': ids}), 200
+        except Exception as e:
+            db.session.rollback()
+            return jsonify({'error': str(e)}), 500
+
     @app.route('/api/stocks/<int:stock_id>', methods=['DELETE', 'OPTIONS'])
     @roles_required('admin', 'RespStock')
     def delete_stock(stock_id):
@@ -927,13 +1023,8 @@ def create_app(config_name=None):
             
             query = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, statut_validation)
 
-            autorises = get_chantiers_autorises()
-            if autorises is not None:
-                query = query.filter(db.or_(
-                    Mouvement.chantier_id.in_(autorises),
-                    Mouvement.chantier_depart_id.in_(autorises),
-                    Mouvement.chantier_arrivee_id.in_(autorises)
-                ))
+            # ✅ Tous les utilisateurs voient tous les mouvements (lecture seule).
+            #    Création / validation restent limitées aux chantiers assignés (check_chantier_access).
 
             paginated = query.paginate(page=page, per_page=per_page, error_out=False)
 
@@ -1073,6 +1164,7 @@ def create_app(config_name=None):
                 chantier_depart_id=depart_id, chantier_arrivee_id=arrivee_id,
                 stock_id=stock.id, article_id=data['article_id'],
                 entree=entree if entree > 0 else None, sortie=sortie if sortie > 0 else None,
+                tache=((data.get('tache') or '').strip()[:255] or None) if type_effectif == 'CONSOMMATION' else None,
                 prix_unitaire=prix_unitaire, type_mouvement=type_mouvement,
                 utilisateur=get_current_user(), commentaire=data.get('commentaire', ''),
                 fichier_pj=data.get('fichier_pj', None), statut_validation='Brouillon'
@@ -1106,6 +1198,8 @@ def create_app(config_name=None):
             if data.get('numero_bs_br_cj') is not None: mouvement.numero_bs_br_cj = data['numero_bs_br_cj']
             if data.get('commentaire') is not None: mouvement.commentaire = data['commentaire']
             if data.get('fichier_pj') is not None: mouvement.fichier_pj = data['fichier_pj']
+            if data.get('tache') is not None and mouvement.type_mouvement == 'CONSOMMATION':
+                mouvement.tache = (data['tache'] or '').strip()[:255] or None
 
             if data.get('entree') is not None or data.get('sortie') is not None:
                 entree = float(data.get('entree', 0))
@@ -1203,6 +1297,72 @@ def create_app(config_name=None):
             db.session.rollback()
             return jsonify({'error': str(e)}), 500
 
+    def _valider_mouvement(mouvement):
+        """Valide UN mouvement (utilisé par la validation unitaire, par pièce et en masse).
+        Tous les contrôles sont faits AVANT toute modification.
+        Ne commit pas. Retourne None si OK, sinon un message d'erreur."""
+        if mouvement.statut_validation == 'Validé': return 'Déjà validé'
+        if mouvement.statut_validation == 'Annulé': return 'Ce mouvement est annulé, impossible de le valider'
+        if not check_chantier_access(mouvement.chantier_id):
+            return "Vous n'avez pas accès à ce chantier"
+
+        # ---------------- RÉSERVATION -> devient une SORTIE du chantier source ----------------
+        if mouvement.type_mouvement == 'RESERVATION':
+            chantier_beneficiaire_id = mouvement.chantier_id
+            chantier_source = mouvement.stock.chantier if mouvement.stock else None
+            if not mouvement.chantier_arrivee_id:
+                mouvement.chantier_arrivee_id = chantier_beneficiaire_id
+            if not mouvement.chantier_depart_id and chantier_source:
+                mouvement.chantier_depart_id = chantier_source.id
+            if chantier_source:
+                mouvement.chantier_id = chantier_source.id
+
+            # ✅ La réservation devient simplement une SORTIE du chantier source
+            #    (le stock source a déjà été déduit à la création de la réservation).
+            #    Aucune entrée automatique ni fiche n'est créée côté bénéficiaire.
+            mouvement.type_mouvement = 'SORTIE'
+            mouvement.statut_validation = 'Validé'
+            mouvement.validateur_id = request.current_user.id
+            mouvement.date_validation = datetime.utcnow()
+            return None
+
+        # ---------------- ENTRÉE / SORTIE / CONSOMMATION ----------------
+        article = db.session.get(Article, mouvement.article_id)
+        stock = db.session.get(Stock, mouvement.stock_id)
+
+        if stock and mouvement.sortie and float(mouvement.sortie) > float(stock.quantite_finale or 0):
+            unite = f" {stock.unite}" if stock.unite else ""
+            return f'Stock insuffisant (disponible : {float(stock.quantite_finale or 0)}{unite})'
+
+        mouvement.statut_validation = 'Validé'
+        mouvement.validateur_id = request.current_user.id
+        mouvement.date_validation = datetime.utcnow()
+
+        if stock:
+            if mouvement.entree:
+                qte = float(mouvement.entree)
+                stock.quantite_finale = float(stock.quantite_finale or 0) + qte
+                stock.entree = float(stock.entree or 0) + qte
+            if mouvement.sortie:
+                stock.quantite_finale = float(stock.quantite_finale or 0) - float(mouvement.sortie)
+                stock.sortie = float(stock.sortie or 0) + float(mouvement.sortie)
+
+            stock.statut = compute_stock_statut(float(stock.quantite_finale))
+
+            if stock.statut_validation == 'Brouillon':
+                stock.statut_validation = 'Validé'
+
+        if mouvement.entree and float(mouvement.entree) > 0 and article:
+            article.recalculer_cmup()
+
+        if stock:
+            if float(stock.quantite_finale) > 0:
+                stock.prix_unitaire = float(article.cout or 0) if article else float(stock.prix_unitaire or 0)
+                stock.prix_total = float(stock.quantite_finale) * float(stock.prix_unitaire)
+            else:
+                stock.prix_total = 0
+        return None
+
     @app.route('/api/mouvements/<int:mouvement_id>/validate', methods=['PUT', 'OPTIONS'])
     @roles_required(*VALIDATEURS)
     def validate_mouvement(mouvement_id):
@@ -1210,115 +1370,14 @@ def create_app(config_name=None):
         try:
             mouvement = db.session.get(Mouvement, mouvement_id)
             if not mouvement: return jsonify({'error': 'Mouvement introuvable'}), 404
-            if mouvement.statut_validation == 'Validé': return jsonify({'error': 'Déjà validé'}), 400
-            if mouvement.statut_validation == 'Annulé': return jsonify({'error': 'Ce mouvement est annulé, impossible de le valider'}), 400
-            if not check_chantier_access(mouvement.chantier_id):
-                return jsonify({'error': 'Vous n\'avez pas accès à ce chantier'}), 403
-            
-            if mouvement.type_mouvement == 'RESERVATION':
-                chantier_beneficiaire_id = mouvement.chantier_id
-
-                # Chantier source = chantier de la fiche de stock réservée
-                chantier_source = mouvement.stock.chantier if mouvement.stock else None
-                # Conserver départ/arrivée pour l'affichage (anciens mouvements sans ces colonnes)
-                if not mouvement.chantier_arrivee_id:
-                    mouvement.chantier_arrivee_id = chantier_beneficiaire_id
-                if not mouvement.chantier_depart_id and chantier_source:
-                    mouvement.chantier_depart_id = chantier_source.id
-                if chantier_source:
-                    mouvement.chantier_id = chantier_source.id
-
-                mouvement.type_mouvement = 'SORTIE'
-                mouvement.statut_validation = 'Validé'
-                mouvement.validateur_id = request.current_user.id
-                mouvement.date_validation = datetime.utcnow()
-
-                stock_benef = Stock.query.filter_by(chantier_id=chantier_beneficiaire_id, article_id=mouvement.article_id).first()
-                
-                if not stock_benef:
-                    max_fiche = db.session.query(func.max(Stock.numero_fiche)).filter(Stock.chantier_id == chantier_beneficiaire_id).scalar() or 0
-                    nouveau_numero = int(max_fiche) + 1
-                    
-                    stock_benef = Stock(
-                        numero_fiche=nouveau_numero,
-                        chantier_id=chantier_beneficiaire_id,
-                        article_id=mouvement.article_id,
-                        unite=mouvement.stock.unite if mouvement.stock else 'unité',
-                        quantite_initiale=0,
-                        prix_unitaire=mouvement.prix_unitaire,
-                        statut_validation='Validé'
-                    )
-                    db.session.add(stock_benef)
-                    db.session.flush()
-                else:
-                    if stock_benef.statut_validation != 'Validé':
-                        stock_benef.statut_validation = 'Validé'
-
-                stock_benef.quantite_finale = float(stock_benef.quantite_finale or 0) + float(mouvement.sortie)
-                stock_benef.entree = float(stock_benef.entree or 0) + float(mouvement.sortie)
-                
-                if stock_benef.quantite_finale <= 0: stock_benef.statut = 'Rupture de stock'
-                elif stock_benef.quantite_finale <= 5: stock_benef.statut = 'Approvisionnement URGENT!'
-                elif stock_benef.quantite_finale <= 10: stock_benef.statut = 'Approvisionnement nécessaire'
-                else: stock_benef.statut = 'Stock Normal'
-
-                mouvement_entree = Mouvement(
-                    date=mouvement.date,
-                    numero_bs_br_cj='',
-                    chantier_id=chantier_beneficiaire_id,
-                    chantier_depart_id=mouvement.chantier_depart_id,
-                    chantier_arrivee_id=chantier_beneficiaire_id,
-                    stock_id=stock_benef.id,
-                    article_id=mouvement.article_id,
-                    entree=mouvement.sortie,
-                    sortie=None,
-                    prix_unitaire=mouvement.prix_unitaire,
-                    type_mouvement='ENTREE',
-                    utilisateur=get_current_user(),
-                    commentaire=f"Transfert auto depuis réservation {mouvement.numero_bs_br_cj or mouvement.id}",
-                    statut_validation='Validé'
-                )
-                db.session.add(mouvement_entree)
-                
-                db.session.commit()
-                log_audit(get_current_user(), 'VALIDATE_RESERVATION', 'mouvements', mouvement.id, ip_address=get_client_ip())
-                db.session.commit()
-                return jsonify(mouvement.to_dict()), 200
-
-            mouvement.statut_validation = 'Validé'
-            mouvement.validateur_id = request.current_user.id
-            mouvement.date_validation = datetime.utcnow()
-            
-            article = db.session.get(Article, mouvement.article_id)
-            stock = db.session.get(Stock, mouvement.stock_id)
-            
-            if mouvement.entree and mouvement.entree > 0 and article: 
-                article.recalculer_cmup()
-            
-            if stock:
-                if mouvement.entree:
-                    stock.quantite_finale = float(stock.quantite_finale or 0) + float(mouvement.entree)
-                    stock.entree = float(stock.entree or 0) + float(mouvement.entree)
-                if mouvement.sortie:
-                    stock.quantite_finale = float(stock.quantite_finale or 0) - float(mouvement.sortie)
-                    stock.sortie = float(stock.sortie or 0) + float(mouvement.sortie)
-
-                if stock.quantite_finale <= 0: stock.statut = 'Rupture de stock'
-                elif stock.quantite_finale <= 5: stock.statut = 'Approvisionnement URGENT!'
-                elif stock.quantite_finale <= 10: stock.statut = 'Approvisionnement nécessaire'
-                else: stock.statut = 'Stock Normal'
-
-                if stock.quantite_finale > 0:
-                    stock.prix_unitaire = float(article.cout or 0)
-                    stock.prix_total = stock.quantite_finale * stock.prix_unitaire
-                else:
-                    stock.prix_total = 0
-                
-                if stock.statut_validation == 'Brouillon':
-                    stock.statut_validation = 'Validé'
-
+            etait_reservation = mouvement.type_mouvement == 'RESERVATION'
+            erreur = _valider_mouvement(mouvement)
+            if erreur:
+                db.session.rollback()
+                code = 403 if 'accès' in erreur else 400
+                return jsonify({'error': erreur}), code
             db.session.commit()
-            log_audit(get_current_user(), 'VALIDATE', 'mouvements', mouvement.id, ip_address=get_client_ip())
+            log_audit(get_current_user(), 'VALIDATE_RESERVATION' if etait_reservation else 'VALIDATE', 'mouvements', mouvement.id, ip_address=get_client_ip())
             db.session.commit()
             return jsonify(mouvement.to_dict()), 200
         except Exception as e:
@@ -1328,17 +1387,18 @@ def create_app(config_name=None):
     @app.route('/api/mouvements/validate-batch', methods=['PUT', 'OPTIONS'])
     @roles_required(*VALIDATEURS)
     def validate_mouvements_batch():
+        """Validation de tous les mouvements en brouillon d'une même pièce (tout ou rien)."""
         if request.method == 'OPTIONS': return jsonify({'status': 'ok'}), 200
         try:
-            data = request.json
+            data = request.json or {}
             numero_piece = data.get('numero_piece')
             if not numero_piece:
                 return jsonify({'error': 'Numéro de pièce requis'}), 400
 
-            mouvements = Mouvement.query.filter_by(numero_bs_br_cj=numero_piece, statut_validation='Brouillon').all()
+            mouvements = Mouvement.query.filter_by(numero_bs_br_cj=numero_piece, statut_validation='Brouillon')\
+                .order_by(Mouvement.date, Mouvement.id).all()
             if not mouvements: return jsonify({'error': 'Aucun mouvement en brouillon trouvé pour cette pièce'}), 404
 
-            # ✅ Vérifier l'accès à tous les chantiers concernés (sauf admin/RespStock)
             user = get_current_user_obj()
             if user and user.role not in ('admin', 'RespStock'):
                 chantiers_mvts = {m.chantier_id for m in mouvements}
@@ -1347,105 +1407,63 @@ def create_app(config_name=None):
                     return jsonify({'error': 'Vous n\'avez pas accès à tous les chantiers de cette pièce'}), 403
 
             for mouvement in mouvements:
-                if mouvement.type_mouvement == 'RESERVATION':
-                    chantier_beneficiaire_id = mouvement.chantier_id
-
-                    chantier_source = mouvement.stock.chantier if mouvement.stock else None
-                    if not mouvement.chantier_arrivee_id:
-                        mouvement.chantier_arrivee_id = chantier_beneficiaire_id
-                    if not mouvement.chantier_depart_id and chantier_source:
-                        mouvement.chantier_depart_id = chantier_source.id
-                    if chantier_source:
-                        mouvement.chantier_id = chantier_source.id
-                        
-                    mouvement.type_mouvement = 'SORTIE'
-                    mouvement.statut_validation = 'Validé'
-                    mouvement.validateur_id = request.current_user.id
-                    mouvement.date_validation = datetime.utcnow()
-
-                    stock_benef = Stock.query.filter_by(chantier_id=chantier_beneficiaire_id, article_id=mouvement.article_id).first()
-                    if not stock_benef:
-                        max_fiche = db.session.query(func.max(Stock.numero_fiche)).filter(Stock.chantier_id == chantier_beneficiaire_id).scalar() or 0
-                        nouveau_numero = int(max_fiche) + 1
-                        
-                        stock_benef = Stock(
-                            numero_fiche=nouveau_numero,
-                            chantier_id=chantier_beneficiaire_id,
-                            article_id=mouvement.article_id,
-                            unite=mouvement.stock.unite if mouvement.stock else 'unité',
-                            quantite_initiale=0,
-                            prix_unitaire=mouvement.prix_unitaire,
-                            statut_validation='Validé'
-                        )
-                        db.session.add(stock_benef)
-                        db.session.flush()
-                    else:
-                        if stock_benef.statut_validation != 'Validé':
-                            stock_benef.statut_validation = 'Validé'
-
-                    stock_benef.quantite_finale = float(stock_benef.quantite_finale or 0) + float(mouvement.sortie)
-                    stock_benef.entree = float(stock_benef.entree or 0) + float(mouvement.sortie)
-                    
-                    if stock_benef.quantite_finale <= 0: stock_benef.statut = 'Rupture de stock'
-                    elif stock_benef.quantite_finale <= 5: stock_benef.statut = 'Approvisionnement URGENT!'
-                    elif stock_benef.quantite_finale <= 10: stock_benef.statut = 'Approvisionnement nécessaire'
-                    else: stock_benef.statut = 'Stock Normal'
-
-                    mouvement_entree = Mouvement(
-                        date=mouvement.date,
-                        numero_bs_br_cj='',
-                        chantier_id=chantier_beneficiaire_id,
-                        chantier_depart_id=mouvement.chantier_depart_id,
-                        chantier_arrivee_id=chantier_beneficiaire_id,
-                        stock_id=stock_benef.id,
-                        article_id=mouvement.article_id,
-                        entree=mouvement.sortie,
-                        sortie=None,
-                        prix_unitaire=mouvement.prix_unitaire,
-                        type_mouvement='ENTREE',
-                        utilisateur=get_current_user(),
-                        commentaire=f"Transfert auto depuis réservation {mouvement.numero_bs_br_cj or mouvement.id}",
-                        statut_validation='Validé'
-                    )
-                    db.session.add(mouvement_entree)
-                    continue
-
-                mouvement.statut_validation = 'Validé'
-                mouvement.validateur_id = request.current_user.id
-                mouvement.date_validation = datetime.utcnow()
-                
-                article = db.session.get(Article, mouvement.article_id)
-                stock = db.session.get(Stock, mouvement.stock_id)
-                
-                if mouvement.entree and mouvement.entree > 0 and article: 
-                    article.recalculer_cmup()
-                
-                if stock:
-                    if mouvement.entree:
-                        stock.quantite_finale = float(stock.quantite_finale or 0) + float(mouvement.entree)
-                        stock.entree = float(stock.entree or 0) + float(mouvement.entree)
-                    if mouvement.sortie:
-                        stock.quantite_finale = float(stock.quantite_finale or 0) - float(mouvement.sortie)
-                        stock.sortie = float(stock.sortie or 0) + float(mouvement.sortie)
-
-                    if stock.quantite_finale <= 0: stock.statut = 'Rupture de stock'
-                    elif stock.quantite_finale <= 5: stock.statut = 'Approvisionnement URGENT!'
-                    elif stock.quantite_finale <= 10: stock.statut = 'Approvisionnement nécessaire'
-                    else: stock.statut = 'Stock Normal'
-
-                    if stock.quantite_finale > 0:
-                        stock.prix_unitaire = float(article.cout or 0)
-                        stock.prix_total = stock.quantite_finale * stock.prix_unitaire
-                    else:
-                        stock.prix_total = 0
-                        
-                    if stock.statut_validation == 'Brouillon':
-                        stock.statut_validation = 'Validé'
+                erreur = _valider_mouvement(mouvement)
+                if erreur:
+                    db.session.rollback()
+                    return jsonify({'error': f'Mouvement #{mouvement.id} : {erreur}. Aucun mouvement de la pièce n\'a été validé.'}), 400
 
             db.session.commit()
             log_audit(get_current_user(), 'VALIDATE_BATCH', 'mouvements', 0, new_values={'numero_piece': numero_piece, 'nb_mouvements': len(mouvements)}, ip_address=get_client_ip())
             db.session.commit()
             return jsonify({'message': f'{len(mouvements)} mouvement(s) validé(s) avec succès'}), 200
+        except Exception as e:
+            db.session.rollback()
+            return jsonify({'error': str(e)}), 500
+
+    @app.route('/api/mouvements/validate-filtre', methods=['PUT', 'OPTIONS'])
+    @roles_required('admin', 'RespStock')
+    def validate_mouvements_filtre():
+        """✅ Point 3 : validation en masse des mouvements en Brouillon correspondant aux filtres
+        de la liste (search, chantier_id, type_mouvement, date_debut, date_fin).
+        Traités dans l'ordre chronologique ; un mouvement en erreur (ex. stock insuffisant)
+        est ignoré et signalé, les autres sont validés."""
+        if request.method == 'OPTIONS': return jsonify({'status': 'ok'}), 200
+        try:
+            data = request.json or {}
+            search = (data.get('search') or '').strip()
+            chantier_id = _to_int_or_none(data.get('chantier_id'))
+            type_mouvement = data.get('type_mouvement') or ''
+            date_debut = data.get('date_debut') or ''
+            date_fin = data.get('date_fin') or ''
+            statut_filtre = data.get('statut_validation') or ''
+
+            if statut_filtre and statut_filtre != 'Brouillon':
+                return jsonify({'message': 'Aucun mouvement en brouillon dans ce filtre', 'valides': 0, 'erreurs': []}), 200
+
+            ids = [m.id for m in build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, 'Brouillon').all()]
+            if not ids:
+                return jsonify({'message': 'Aucun mouvement en brouillon dans ce filtre', 'valides': 0, 'erreurs': []}), 200
+
+            # Ordre chronologique : les entrées d'un jour passent avant les sorties du lendemain
+            mouvements = Mouvement.query.filter(Mouvement.id.in_(ids)).order_by(Mouvement.date, Mouvement.id).all()
+            valides, erreurs = [], []
+            for mouvement in mouvements:
+                erreur = _valider_mouvement(mouvement)
+                if erreur:
+                    erreurs.append({'id': mouvement.id, 'piece': mouvement.numero_bs_br_cj or '', 'erreur': erreur})
+                else:
+                    valides.append(mouvement.id)
+
+            db.session.commit()
+            log_audit(get_current_user(), 'VALIDATE_BATCH', 'mouvements', 0,
+                      new_values={'filtres': {'search': search, 'chantier_id': chantier_id, 'type_mouvement': type_mouvement,
+                                              'date_debut': date_debut, 'date_fin': date_fin},
+                                  'nb_valides': len(valides), 'ids': valides, 'nb_erreurs': len(erreurs)},
+                      ip_address=get_client_ip())
+            db.session.commit()
+            message = f'{len(valides)} mouvement(s) validé(s)'
+            if erreurs: message += f', {len(erreurs)} ignoré(s)'
+            return jsonify({'message': message, 'valides': len(valides), 'ids': valides, 'erreurs': erreurs}), 200
         except Exception as e:
             db.session.rollback()
             return jsonify({'error': str(e)}), 500
@@ -1513,7 +1531,7 @@ def create_app(config_name=None):
                     elif entree > 0:
                         type_effectif = 'ENTREE'
                     elif type_mouvement_global == 'CONSOMMATION':
-                        type_effectif = 'CONSOMMATION'  # fonctionne comme une SORTIE sans arrivée
+                        type_effectif = 'CONSOMMATION'  # fonctionne comme une SORTIE
                     else:
                         type_effectif = 'SORTIE'
 
@@ -1587,12 +1605,14 @@ def create_app(config_name=None):
                             qte_totale = float(stock.quantite_finale or 0) + entree
                             article.cout = (val_actuelle + val_entree) / qte_totale if qte_totale > 0 else 0
                     
+                    tache = (mvt.get('tache') or '').strip()[:255] if type_effectif == 'CONSOMMATION' else None
                     mouvement = Mouvement(
                         date=date_obj, numero_bs_br_cj=numero_piece,
                         chantier_id=chantier_id,
                         chantier_depart_id=depart_id, chantier_arrivee_id=arrivee_id,
                         stock_id=stock.id, article_id=article_id,
                         entree=entree if entree > 0 else None, sortie=sortie if sortie > 0 else None,
+                        tache=tache or None,
                         prix_unitaire=prix_unitaire, type_mouvement=type_effectif,
                         utilisateur=get_current_user(), commentaire=commentaire_global,
                         fichier_pj=fichier_pj, statut_validation='Brouillon'
@@ -1622,8 +1642,17 @@ def create_app(config_name=None):
     def export_stocks():
         if request.method == 'OPTIONS': return jsonify({'status': 'ok'}), 200
         try:
+            # ✅ Export = exactement les filtres appliqués dans la liste
             search = request.args.get('search', '').strip()
-            stocks = build_stocks_query(search).all()
+            chantier_id = request.args.get('chantier_id', type=int)
+            statut_validation = request.args.get('statut_validation', '')
+            date_debut = request.args.get('date_debut', '')
+            date_fin = request.args.get('date_fin', '')
+            query = build_stocks_query(search, chantier_id, statut_validation, date_debut, date_fin)
+            autorises = get_chantiers_autorises()
+            if autorises is not None and not chantier_id:
+                query = query.filter(Stock.chantier_id.in_(autorises))
+            stocks = query.all()
             headers = ['N° Fiche', 'Réf. Odoo', 'Réf. Doc', 'Date Inventaire', 'Code Chantier', 'Chantier', 'Réf. Article', 'Article', 'Unité', 'Qté Initiale', 'Entrées', 'Sorties', 'Qté Finale', 'Prix Unitaire', 'Prix Total', 'Statut Stock', 'Statut Validation', 'PJ', 'Créé le']
             rows = []
             for s in stocks:
@@ -1652,13 +1681,11 @@ def create_app(config_name=None):
             date_debut = request.args.get('date_debut', '')
             date_fin = request.args.get('date_fin', '')
             type_mouvement = request.args.get('type_mouvement', '')
+            statut_validation = request.args.get('statut_validation', '')
             
-            mouvements = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement).all()
-            autorises = get_chantiers_autorises()
-            if autorises is not None:
-                mouvements = [m for m in mouvements if
-                              m.chantier_id in autorises or m.chantier_depart_id in autorises or m.chantier_arrivee_id in autorises]
-            headers = ['Date Saisie', 'Date Mouvement', 'N° BS/BR/CJ', 'Réf. Document', 'Code Chantier', 'Chantier', 'Chantier Départ', 'Chantier Arrivée', 'N° Fiche', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Commentaire', 'Créé le']
+            # ✅ Export = exactement les filtres appliqués dans la liste
+            mouvements = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, statut_validation).all()
+            headers = ['Date Saisie', 'Date Mouvement', 'N° BS/BR/CJ', 'Réf. Document', 'Code Chantier', 'Chantier', 'Chantier Départ', 'Chantier Arrivée', 'N° Fiche', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Tâche', 'Commentaire', 'Créé le']
             rows = []
             for m in mouvements:
                 depart, arrivee = m.get_chantiers_depart_arrivee()
@@ -1672,7 +1699,7 @@ def create_app(config_name=None):
                     f'{arrivee.code} - {arrivee.nom}' if arrivee else '',
                     m.stock.numero_fiche if m.stock else '', m.article.reference_interne if m.article else '', m.article.nom if m.article else '',
                     m.type_mouvement or '', _num(m.entree), _num(m.sortie), _num(m.prix_unitaire),
-                    m.statut_validation or '', m.fichier_pj or '', m.utilisateur or '', m.commentaire or '',
+                    m.statut_validation or '', m.fichier_pj or '', m.utilisateur or '', m.tache or '', m.commentaire or '',
                     m.created_at.strftime('%d/%m/%Y %H:%M') if m.created_at else ''
                 ])
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
