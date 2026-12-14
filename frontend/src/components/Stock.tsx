@@ -33,7 +33,7 @@ const StockComponent: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
-  const perPage = 20;
+  const perPage = 10;
   
   const [formData, setFormData] = useState({
     reference_odoo: '',
@@ -41,6 +41,7 @@ const StockComponent: React.FC = () => {
     article_id: undefined as number | undefined,
     unite: '',
     quantite_initiale: 0,
+    quantite_inventoriee: 0, // ✅ NOUVEAU
     prix_unitaire: 0,
     date_inventaire: new Date().toISOString().split('T')[0],
     reference_document: '',
@@ -66,6 +67,7 @@ const StockComponent: React.FC = () => {
   const [importSummary, setImportSummary] = useState<string | null>(null);
   const [uploadingPj, setUploadingPj] = useState(false);
   const [validatingId, setValidatingId] = useState<number | null>(null);
+  const [validatingBatch, setValidatingBatch] = useState(false);
   
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pjInputRef = useRef<HTMLInputElement>(null);
@@ -80,7 +82,12 @@ const StockComponent: React.FC = () => {
           setCheckingStock(true); setError(null);
           const existing = await stocksApi.find(formData.chantier_id, formData.article_id);
           setExistingStock(existing);
-          setFormData(prev => ({ ...prev, quantite_initiale: existing.quantite_finale, unite: existing.unite || prev.unite }));
+          setFormData(prev => ({ 
+            ...prev, 
+            quantite_initiale: existing.quantite_finale, 
+            quantite_inventoriee: existing.quantite_inventoriee || 0, // On récupère l'existant
+            unite: existing.unite || prev.unite 
+          }));
         } catch (err) {
           setExistingStock(null); 
         } finally {
@@ -161,7 +168,6 @@ const StockComponent: React.FC = () => {
     }
   }, []);
 
-  // Formate l'affichage d'un chantier : Client - Code - Nom
   const formatChantier = (c?: Chantier) => {
     if (!c) return '-';
     return `${c.client ? c.client + ' - ' : ''}${c.code} - ${c.nom}`;
@@ -210,6 +216,7 @@ const StockComponent: React.FC = () => {
         article_id: formData.article_id!,
         unite: formData.unite,
         quantite_initiale: formData.quantite_initiale,
+        quantite_inventoriee: formData.quantite_inventoriee, // ✅ NOUVEAU
         prix_unitaire: formData.prix_unitaire,
         date_inventaire: formData.date_inventaire || undefined,
         reference_document: formData.reference_document || undefined,
@@ -273,6 +280,62 @@ const StockComponent: React.FC = () => {
     } finally { setValidatingId(null); }
   };
 
+  // ✅ Validation en masse des fiches en Brouillon correspondant aux filtres appliqués
+  const handleValidateFiltre = async () => {
+    if (!canValidate) return;
+    setError(null); setSuccess(null);
+
+    if (appliedFilters.statut_validation === 'Validé') {
+      setError('Le filtre « Statut : Validé » est appliqué : aucun stock en brouillon à valider.');
+      return;
+    }
+
+    const filtresModifies = JSON.stringify(localFilters) !== JSON.stringify(appliedFilters);
+    if (filtresModifies) {
+      setError('Vous avez modifié les filtres sans cliquer sur « Rechercher ». Appliquez-les d\'abord pour valider exactement ce que vous voyez.');
+      return;
+    }
+
+    const filtres = {
+      search: appliedFilters.search || undefined,
+      chantier_id: appliedFilters.chantier_id || undefined,
+      statut_validation: 'Brouillon',
+      date_debut: appliedFilters.date_debut || undefined,
+      date_fin: appliedFilters.date_fin || undefined,
+    };
+
+    try {
+      setValidatingBatch(true);
+      // Compter d'abord les fiches concernées pour la confirmation
+      const apercu = await stocksApi.getAll({ ...filtres, page: 1, per_page: 1 });
+      const nb = apercu.total || 0;
+      if (nb === 0) {
+        setError('Aucun stock en brouillon dans le filtre actuel.');
+        return;
+      }
+
+      const resumeFiltres = [
+        appliedFilters.search && `recherche « ${appliedFilters.search} »`,
+        appliedFilters.chantier_id && `chantier ${formatChantier(chantiers.find(c => c.id === appliedFilters.chantier_id))}`,
+        appliedFilters.date_debut && `depuis le ${formatDate(appliedFilters.date_debut)}`,
+        appliedFilters.date_fin && `jusqu'au ${formatDate(appliedFilters.date_fin)}`,
+      ].filter(Boolean).join(', ');
+
+      if (!window.confirm(
+        `Valider ${nb} stock(s) en brouillon${resumeFiltres ? ` (${resumeFiltres})` : ' (aucun filtre : TOUS les stocks en brouillon)'} ?\n\nCette action est irréversible.`
+      )) return;
+
+      const result = await stocksApi.validateBatch(filtres);
+      setSuccess(result.message || `${result.valides} stock(s) validé(s)`);
+      loadStocks();
+      setTimeout(() => setSuccess(null), 4000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur lors de la validation en masse');
+    } finally {
+      setValidatingBatch(false);
+    }
+  };
+
   const handleEdit = (stock: Stock) => {
     if (stock.statut_validation === 'Validé') {
       setError('Impossible de modifier un stock validé. Utilisez "Inventaire" pour ajuster les quantités.');
@@ -285,6 +348,7 @@ const StockComponent: React.FC = () => {
       article_id: stock.article_id,
       unite: stock.unite || '',
       quantite_initiale: stock.quantite_initiale,
+      quantite_inventoriee: stock.quantite_inventoriee || 0, // ✅ NOUVEAU
       prix_unitaire: stock.prix_unitaire || 0,
       date_inventaire: stock.date_inventaire || new Date().toISOString().split('T')[0],
       reference_document: stock.reference_document || '',
@@ -317,7 +381,14 @@ const StockComponent: React.FC = () => {
   const handleExport = async () => {
     try {
       setExporting(true); setError(null);
-      await exportApi.stocks(appliedFilters.search);
+      // ✅ Export basé sur les filtres appliqués (bouton « Rechercher »)
+      await exportApi.stocks({
+        search: appliedFilters.search || undefined,
+        chantier_id: appliedFilters.chantier_id || undefined,
+        statut_validation: appliedFilters.statut_validation || undefined,
+        date_debut: appliedFilters.date_debut || undefined,
+        date_fin: appliedFilters.date_fin || undefined,
+      });
       setSuccess('Export Excel généré avec succès'); setTimeout(() => setSuccess(null), 3000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur lors de l\'export');
@@ -345,7 +416,7 @@ const StockComponent: React.FC = () => {
   };
 
   const resetForm = () => {
-    setFormData({ reference_odoo: '', chantier_id: undefined, article_id: undefined, unite: '', quantite_initiale: 0, prix_unitaire: 0, date_inventaire: new Date().toISOString().split('T')[0], reference_document: '', fichier_pj: undefined });
+    setFormData({ reference_odoo: '', chantier_id: undefined, article_id: undefined, unite: '', quantite_initiale: 0, quantite_inventoriee: 0, prix_unitaire: 0, date_inventaire: new Date().toISOString().split('T')[0], reference_document: '', fichier_pj: undefined });
     setEditingId(null); setExistingStock(null); setError(null);
   };
 
@@ -426,6 +497,17 @@ const StockComponent: React.FC = () => {
             <input type="date" value={localFilters.date_fin} onChange={(e) => setLocalFilters({ ...localFilters, date_fin: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
           <div className="md:col-span-6 flex justify-end space-x-3 pt-2">
+            {canValidate && (
+              <button
+                type="button"
+                onClick={handleValidateFiltre}
+                disabled={validatingBatch}
+                title="Valider toutes les fiches en brouillon correspondant aux filtres appliqués"
+                className="mr-auto px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center space-x-2 disabled:opacity-50"
+              >
+                <CheckCircle size={18} /><span>{validatingBatch ? 'Validation...' : 'Valider filtre'}</span>
+              </button>
+            )}
             <button type="button" onClick={handleResetFilters} className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 text-gray-700 font-medium">Réinitialiser</button>
             <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center space-x-2"><Search size={18} /><span>Rechercher</span></button>
           </div>
@@ -434,9 +516,10 @@ const StockComponent: React.FC = () => {
 
       {/* Liste des stocks */}
       <div className="bg-white rounded-lg shadow overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Hauteur limitée + en-tête collant : la barre de défilement horizontale reste visible à l'écran */}
+        <div className="overflow-auto max-h-[65vh]">
           <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
+            <thead className="bg-gray-50 sticky top-0 z-10 shadow-sm">
               <tr>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">N° Fiche</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
@@ -445,16 +528,20 @@ const StockComponent: React.FC = () => {
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Chantier</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Article</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Qté Init.</th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Qté Fin.</th>
+                {/* ✅ NOUVELLES COLONNES */}
+                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Qté Inv.</th>
+                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Écart</th>
+                
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Prix Total</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">État</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Statut</th>
+                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Qté Actu.</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
               {stocks.length === 0 ? (
-                <tr><td colSpan={12} className="px-6 py-12 text-center"><Package className="mx-auto h-12 w-12 text-gray-400" /><p className="mt-2 text-sm text-gray-500">Aucun stock enregistré</p></td></tr>
+                <tr><td colSpan={14} className="px-6 py-12 text-center"><Package className="mx-auto h-12 w-12 text-gray-400" /><p className="mt-2 text-sm text-gray-500">Aucun stock enregistré</p></td></tr>
               ) : (
                 stocks.map((stock) => (
                   <tr key={stock.id} className="hover:bg-gray-50">
@@ -465,7 +552,15 @@ const StockComponent: React.FC = () => {
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{formatChantier(stock.chantier)}</td>
                     <td className="px-6 py-4 text-sm text-gray-900"><div><p className="font-medium">{stock.article?.nom}</p><p className="text-gray-500">{stock.article?.reference_interne}</p></div></td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-600">{stock.quantite_initiale}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-medium text-gray-900">{stock.quantite_finale}</td>
+                    
+                    {/* ✅ NOUVELLES DONNÉES */}
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold text-blue-600">
+                      {stock.quantite_inventoriee || 0}
+                    </td>
+                    <td className={`px-6 py-4 whitespace-nowrap text-sm text-right font-bold ${stock.ecart && stock.ecart !== 0 ? 'text-red-600' : 'text-green-600'}`}>
+                      {stock.ecart || 0}
+                    </td>
+
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{formatPrice(stock.prix_total || 0)}</td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`px-2 py-1 text-xs font-semibold rounded-full ${stock.statut === 'Stock Normal' ? 'bg-green-100 text-green-800' : stock.statut === 'Approvisionnement nécessaire' ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800'}`}>{stock.statut}</span>
@@ -473,6 +568,7 @@ const StockComponent: React.FC = () => {
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`px-2 py-1 text-xs font-semibold rounded-full ${stock.statut_validation === 'Validé' ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>{stock.statut_validation}</span>
                     </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-medium text-gray-900">{stock.quantite_finale}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
                       <button onClick={() => handleOpenInventaire(stock)} className="text-indigo-600 hover:text-indigo-900 inline-flex" title="Faire un inventaire"><ClipboardList size={18} /></button>
                       {canValidate && stock.statut_validation === 'Brouillon' && (
@@ -543,16 +639,24 @@ const StockComponent: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-4">
+              {/* ✅ Grille passée à 4 colonnes pour inclure la nouvelle donnée */}
+              <div className="grid grid-cols-4 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Unité</label>
                   <input type="text" value={formData.unite} onChange={(e) => setFormData({ ...formData, unite: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Ex: unité" />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Quantité Initiale <span className="text-red-500">*</span></label>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Qté Initiale <span className="text-red-500">*</span></label>
                   <input type="number" step="0.01" min="0" value={formData.quantite_initiale || ''} onChange={(e) => setFormData({ ...formData, quantite_initiale: parseFloat(e.target.value) || 0 })} className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${existingStock ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} required disabled={!!existingStock} />
-                  {existingStock && <p className="text-xs text-amber-600 mt-1">Pré-rempli avec la qté finale actuelle.</p>}
+                  {existingStock && <p className="text-xs text-amber-600 mt-1">Pré-rempli.</p>}
                 </div>
+                
+                {/* ✅ NOUVEAU CHAMP DANS LE FORMULAIRE */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Qté Inventoriée</label>
+                  <input type="number" step="0.01" min="0" value={formData.quantite_inventoriee || ''} onChange={(e) => setFormData({ ...formData, quantite_inventoriee: parseFloat(e.target.value) || 0 })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                </div>
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1"><DollarSign className="inline mr-1" size={16} />Prix Unitaire <span className="text-red-500">*</span></label>
                   <input type="number" step="0.01" min="0" value={formData.prix_unitaire || ''} onChange={(e) => setFormData({ ...formData, prix_unitaire: parseFloat(e.target.value) || 0 })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" required />

@@ -4,16 +4,33 @@
  * ✅ Protection contre "chantiers.filter is not a function"
  * ✅ AJOUT DU CHAMP CLIENT
  * ✅ AJOUT DU CHAMP EMPLACEMENT
+ * ✅ AFFICHAGE DE L'ÉQUIPE (magasiniers + responsables) + consultation d'un chantier
  */
 import React, { useState, useEffect, useCallback } from 'react';
 import { Chantier } from '../types';
 import { chantiersApi } from '../services/api';
-import { Building2, Plus, Edit2, Trash2, Search, AlertCircle, X } from 'lucide-react';
+import { Building2, Plus, Edit2, Trash2, Search, AlertCircle, X, Eye, Users, HardHat, Warehouse, MapPin } from 'lucide-react';
 import useDebounce from '../hooks/useDebounce';
+
+// ✅ Membre de l'équipe d'un chantier (renvoyé par l'API dans chantier.equipe)
+interface MembreEquipe {
+  id: number;
+  username: string;
+  full_name?: string;
+  email?: string;
+  role: 'RespChantier' | 'magasinier' | string;
+  is_active?: boolean;
+}
+type ChantierAvecEquipe = Chantier & { equipe?: MembreEquipe[] };
+
+const nomMembre = (m: MembreEquipe) => m.full_name?.trim() || m.username;
+const responsablesDe = (c: ChantierAvecEquipe) => (c.equipe || []).filter(m => m.role === 'RespChantier');
+const magasiniersDe = (c: ChantierAvecEquipe) => (c.equipe || []).filter(m => m.role === 'magasinier');
 
 const ChantierManagement: React.FC = () => {
   // ✅ CORRECTION: S'assurer que chantiers est toujours initialisé comme tableau
-  const [chantiers, setChantiers] = useState<Chantier[]>([]);
+  const [chantiers, setChantiers] = useState<ChantierAvecEquipe[]>([]);
+  const [chantierConsulte, setChantierConsulte] = useState<ChantierAvecEquipe | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchLoading, setSearchLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
@@ -54,12 +71,12 @@ const ChantierManagement: React.FC = () => {
       });
       
       if (data && data.chantiers && Array.isArray(data.chantiers)) {
-        setChantiers(data.chantiers);
+        setChantiers(data.chantiers as ChantierAvecEquipe[]);
         setTotalPages(data.pages || 1);
         setTotal(data.total || 0);
         setCurrentPage(page);
       } else if (Array.isArray(data)) {
-        setChantiers(data);
+        setChantiers(data as ChantierAvecEquipe[]);
         setTotal(data.length || 0);
         setTotalPages(1);
       } else {
@@ -254,7 +271,7 @@ const ChantierManagement: React.FC = () => {
           <Search className="text-gray-400" size={20} />
           <input
             type="text"
-            placeholder="Rechercher un chantier (code, nom, client, emplacement)..."
+            placeholder="Rechercher un chantier (code, nom, client, localisation)..."
             value={searchTerm}
             onChange={handleSearchChange}
             className="flex-1 px-3 py-2 border-0 focus:ring-0 focus:outline-none"
@@ -377,6 +394,13 @@ const ChantierManagement: React.FC = () => {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
                       <button
+                        onClick={() => setChantierConsulte(chantier)}
+                        className="text-gray-600 hover:text-gray-900 inline-flex items-center transition-colors"
+                        title="Consulter"
+                      >
+                        <Eye size={18} />
+                      </button>
+                      <button
                         onClick={() => handleEdit(chantier)}
                         className="text-blue-600 hover:text-blue-900 inline-flex items-center transition-colors"
                         title="Modifier"
@@ -423,6 +447,134 @@ const ChantierManagement: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* ✅ Modal Consultation : infos + équipe */}
+      {chantierConsulte && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4" onClick={() => setChantierConsulte(null)}>
+          <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-6 border-b">
+              <h2 className="text-xl font-bold flex items-center">
+                <Building2 className="mr-2" size={24} />
+                {chantierConsulte.code} — {chantierConsulte.nom}
+              </h2>
+              <button onClick={() => setChantierConsulte(null)} className="text-gray-400 hover:text-gray-600 transition-colors">
+                <X size={24} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                <div>
+                  <p className="text-gray-500">Client</p>
+                  <p className="font-medium text-gray-900">{chantierConsulte.client || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-gray-500 flex items-center"><MapPin size={14} className="mr-1" />Localisaton</p>
+                  <p className="font-medium text-gray-900">{chantierConsulte.emplacement || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-gray-500">Statut</p>
+                  <span className={`px-3 py-1 inline-flex text-xs leading-5 font-semibold rounded-full ${chantierConsulte.statut === 'Actif' ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'}`}>
+                    {chantierConsulte.statut}
+                  </span>
+                </div>
+                <div>
+                  <p className="text-gray-500">Date de création</p>
+                  <p className="font-medium text-gray-900">{chantierConsulte.created_at ? new Date(chantierConsulte.created_at).toLocaleDateString('fr-FR') : '-'}</p>
+                </div>
+              </div>
+
+              <div className="border-t pt-5">
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-lg font-semibold text-gray-900 flex items-center">
+                    <Users className="mr-2" size={20} />
+                    Équipe du chantier
+                  </h3>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="px-2 py-1 rounded-full bg-indigo-100 text-indigo-800 font-medium">
+                      {responsablesDe(chantierConsulte).length} responsable{responsablesDe(chantierConsulte).length > 1 ? 's' : ''}
+                    </span>
+                    <span className="px-2 py-1 rounded-full bg-amber-100 text-amber-800 font-medium">
+                      {magasiniersDe(chantierConsulte).length} magasinier{magasiniersDe(chantierConsulte).length > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {[
+                    {
+                      titre: 'Responsables chantier',
+                      membres: responsablesDe(chantierConsulte),
+                      icone: <HardHat size={18} className="text-indigo-600" />,
+                      entete: 'bg-indigo-50 border-indigo-200 text-indigo-900',
+                      avatar: 'bg-indigo-600',
+                      vide: 'Aucun responsable assigné',
+                    },
+                    {
+                      titre: 'Magasiniers',
+                      membres: magasiniersDe(chantierConsulte),
+                      icone: <Warehouse size={18} className="text-amber-600" />,
+                      entete: 'bg-amber-50 border-amber-200 text-amber-900',
+                      avatar: 'bg-amber-500',
+                      vide: 'Aucun magasinier assigné',
+                    },
+                  ].map(groupe => (
+                    <div key={groupe.titre} className="border rounded-lg overflow-hidden">
+                      <div className={`flex items-center justify-between px-4 py-2 border-b ${groupe.entete}`}>
+                        <span className="flex items-center gap-2 text-sm font-semibold">
+                          {groupe.icone}{groupe.titre}
+                        </span>
+                        <span className="text-xs font-bold">{groupe.membres.length}</span>
+                      </div>
+
+                      {groupe.membres.length === 0 ? (
+                        <div className="px-4 py-6 text-center text-sm text-gray-400 italic">{groupe.vide}</div>
+                      ) : (
+                        <ul className="divide-y divide-gray-100 max-h-72 overflow-y-auto">
+                          {groupe.membres.map(m => {
+                            const nom = nomMembre(m);
+                            const initiales = nom.split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0]?.toUpperCase()).join('') || '?';
+                            const inactif = m.is_active === false;
+                            return (
+                              <li key={m.id} className={`flex items-center gap-3 px-4 py-3 ${inactif ? 'opacity-60' : ''}`}>
+                                <div className={`flex-shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-semibold ${inactif ? 'bg-gray-400' : groupe.avatar}`}>
+                                  {initiales}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-sm font-medium text-gray-900 truncate">
+                                    {nom}
+                                    {inactif && <span className="ml-2 text-[10px] uppercase bg-gray-200 text-gray-600 px-1.5 py-0.5 rounded">Désactivé</span>}
+                                  </p>
+                                  <p className="text-xs text-gray-500 truncate">@{m.username}</p>
+                                  {m.email && (
+                                    <a href={`mailto:${m.email}`} className="text-xs text-blue-600 hover:underline truncate block">
+                                      {m.email}
+                                    </a>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <p className="text-xs text-gray-500 mt-4">
+                  Pour modifier l'équipe, assignez ce chantier à un magasinier ou à un responsable chantier dans « Utilisateurs ».
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end p-6 border-t">
+              <button onClick={() => setChantierConsulte(null)} className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors">
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Formulaire */}
       {showModal && (
@@ -496,7 +648,7 @@ const ChantierManagement: React.FC = () => {
               {/* ✅ NOUVEAU CHAMP EMPLACEMENT */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Emplacement
+                  Localisation
                 </label>
                 <input
                   type="text"

@@ -95,9 +95,15 @@ export const uploadApi = {
 // ==================== EXPORT EXCEL ====================
 
 export const exportApi = {
-  stocks: async (search: string = ''): Promise<void> => {
+  // ✅ Accepte les filtres de la liste (ou une simple recherche, pour compatibilité)
+  stocks: async (filters: SearchFilters | string = {}): Promise<void> => {
+    const f: SearchFilters = typeof filters === 'string' ? { search: filters } : filters;
     const params = new URLSearchParams();
-    if (search) params.append('search', search);
+    if (f.search) params.append('search', f.search);
+    if (f.chantier_id) params.append('chantier_id', f.chantier_id.toString());
+    if (f.statut_validation) params.append('statut_validation', f.statut_validation);
+    if (f.date_debut) params.append('date_debut', f.date_debut);
+    if (f.date_fin) params.append('date_fin', f.date_fin);
     const timestamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
     const query = params.toString() ? `?${params.toString()}` : '';
     return downloadFile(`${API_BASE_URL}/stocks/export${query}`, `stocks_${timestamp}`);
@@ -109,6 +115,7 @@ export const exportApi = {
     if (filters.date_debut) params.append('date_debut', filters.date_debut);
     if (filters.date_fin) params.append('date_fin', filters.date_fin);
     if (filters.type_mouvement) params.append('type_mouvement', filters.type_mouvement);
+    if (filters.statut_validation) params.append('statut_validation', filters.statut_validation);
     const timestamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
     const query = params.toString() ? `?${params.toString()}` : '';
     return downloadFile(`${API_BASE_URL}/mouvements/export${query}`, `mouvements_${timestamp}`);
@@ -255,6 +262,21 @@ export const stocksApi = {
     const response = await fetch(`${API_BASE_URL}/stocks/${id}/validate`, { method: 'PUT', headers: getHeaders() });
     return handleResponse<Stock>(response);
   },
+  // ✅ Validation en masse : toutes les fiches en Brouillon correspondant aux filtres
+  validateBatch: async (filters: SearchFilters = {}): Promise<{ message: string; valides: number; ids: number[] }> => {
+    const response = await fetch(`${API_BASE_URL}/stocks/validate-batch`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        search: filters.search || '',
+        chantier_id: filters.chantier_id || null,
+        statut_validation: filters.statut_validation || '',
+        date_debut: filters.date_debut || '',
+        date_fin: filters.date_fin || '',
+      })
+    });
+    return handleResponse<{ message: string; valides: number; ids: number[] }>(response);
+  },
   inventaire: async (id: number, data: { quantite_comptee: number, prix_unitaire: number, date_inventaire: string, commentaire?: string }): Promise<{ message: string; stock: Stock }> => {
     const response = await fetch(`${API_BASE_URL}/stocks/${id}/inventaire`, {
       method: 'POST',
@@ -316,6 +338,22 @@ export const mouvementsApi = {
       body: JSON.stringify({ numero_piece })
     });
     return handleResponse<{ message: string }>(response);
+  },
+  // ✅ Validation en masse des mouvements en Brouillon correspondant aux filtres de la liste
+  validateFiltre: async (filters: SearchFilters = {}): Promise<{ message: string; valides: number; ids: number[]; erreurs: { id: number; piece: string; erreur: string }[] }> => {
+    const response = await fetch(`${API_BASE_URL}/mouvements/validate-filtre`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        search: filters.search || '',
+        chantier_id: filters.chantier_id || null,
+        type_mouvement: filters.type_mouvement || '',
+        statut_validation: filters.statut_validation || '',
+        date_debut: filters.date_debut || '',
+        date_fin: filters.date_fin || '',
+      })
+    });
+    return handleResponse<{ message: string; valides: number; ids: number[]; erreurs: { id: number; piece: string; erreur: string }[] }>(response);
   },
   createBatch: async (data: MouvementBatchData): Promise<any> => {
     const response = await fetch(`${API_BASE_URL}/mouvements/batch`, { method: 'POST', headers: getHeaders(), body: JSON.stringify(data) });

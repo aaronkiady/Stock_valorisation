@@ -50,6 +50,10 @@ export interface Stock {
   chantier_id: number;
   article_id: number;
   quantite_initiale: number;
+  quantite_inventoriee?: number;   // ✅ Quantité inventoriée (comptage physique)
+  ecart?: number;                  // ✅ Écart = Qté initiale - Qté inventoriée (0 une fois validé)
+  entree?: number;
+  sortie?: number;
   quantite_finale: number;
   unite?: string;
   statut: string;
@@ -83,6 +87,7 @@ export interface Mouvement {
   prix_unitaire?: number;
   type_mouvement: TypeMouvement;
   commentaire?: string;
+  tache?: string | null;               // ✅ Tâche (CONSOMMATION)
   created_at?: string;
   utilisateur?: string;
   date_saisie?: string;
@@ -174,6 +179,7 @@ export interface StockFormData {
   article_id: number;
   unite?: string;
   quantite_initiale: number;
+  quantite_inventoriee?: number;   // ✅
   prix_unitaire?: number;
   date_inventaire?: string;
   reference_document?: string;
@@ -211,6 +217,7 @@ export interface MouvementBatchData {
     entree?: number;
     sortie?: number;
     prix_unitaire?: number;
+    tache?: string;                    // ✅ Tâche (CONSOMMATION)
   }[];
 }
 

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Mouvement, Chantier, StatutValidation, User } from '../types';
 import { mouvementsApi, chantiersApi, exportApi } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import MouvementDetails from './MouvementDetails';
 import { Plus, Search, Trash2, Edit2, AlertCircle, CheckCircle, X, Eye } from 'lucide-react';
 
 const Mouvements: React.FC = () => {
@@ -39,7 +40,7 @@ const Mouvements: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
-  const perPage = 20;
+  const perPage = 10;
 
   const [formData, setFormData] = useState({
     date: new Date().toISOString().split('T')[0],
@@ -52,7 +53,8 @@ const Mouvements: React.FC = () => {
 
   const fetchChantiers = useCallback(async () => {
     try {
-      const data = await chantiersApi.getAll({ per_page: 1000 });
+      // tous=1 : tous les mouvements sont visibles, donc le filtre propose tous les chantiers
+      const data = await chantiersApi.getAll({ per_page: 1000, tous: true });
       let arr: Chantier[] = [];
       if (Array.isArray(data)) arr = data;
       else if (data && typeof data === 'object') arr = (data as any).chantiers || [];
@@ -113,6 +115,63 @@ const Mouvements: React.FC = () => {
     }
   };
 
+  // ✅ Validation en masse des mouvements en Brouillon correspondant aux filtres affichés
+  const [validatingFiltre, setValidatingFiltre] = useState(false);
+  const handleValidateFiltre = async () => {
+    if (!canEditOrDelete) return;
+    setError(null); setSuccess(null);
+
+    if (filterStatut && filterStatut !== 'Brouillon') {
+      setError(`Le filtre « Statut : ${filterStatut} » est appliqué : aucun mouvement en brouillon à valider.`);
+      return;
+    }
+
+    const filtres: any = { statut_validation: 'Brouillon' };
+    if (searchTerm) filtres.search = searchTerm;
+    if (filterChantier) filtres.chantier_id = filterChantier;
+    if (filterType) filtres.type_mouvement = filterType;
+    if (dateDebut) filtres.date_debut = dateDebut;
+    if (dateFin) filtres.date_fin = dateFin;
+
+    try {
+      setValidatingFiltre(true);
+      const apercu: any = await mouvementsApi.getAll({ ...filtres, page: 1, per_page: 1 });
+      const nb = apercu?.total || 0;
+      if (nb === 0) { setError('Aucun mouvement en brouillon dans le filtre actuel.'); return; }
+
+      const ch = chantiers.find(c => c.id === filterChantier);
+      const resume = [
+        searchTerm && `recherche « ${searchTerm} »`,
+        ch && `chantier ${ch.code}`,
+        filterType && `type ${filterType}`,
+        dateDebut && `depuis le ${new Date(dateDebut).toLocaleDateString('fr-FR')}`,
+        dateFin && `jusqu'au ${new Date(dateFin).toLocaleDateString('fr-FR')}`,
+      ].filter(Boolean).join(', ');
+
+      if (!window.confirm(
+        `Valider ${nb} mouvement(s) en brouillon${resume ? ` (${resume})` : ' (aucun filtre : TOUS les mouvements en brouillon)'} ?\n\n` +
+        `Ils seront validés dans l'ordre chronologique ; ceux qui posent problème (ex. stock insuffisant) seront ignorés et signalés.\n` +
+        `Cette action est irréversible.`
+      )) return;
+
+      const result = await mouvementsApi.validateFiltre(filtres);
+      if (result.erreurs && result.erreurs.length > 0) {
+        const details = result.erreurs.slice(0, 5)
+          .map(e => `${e.piece ? `Pièce ${e.piece}` : `Mouvement #${e.id}`} : ${e.erreur}`).join(' | ');
+        setError(`${result.erreurs.length} mouvement(s) non validé(s) : ${details}${result.erreurs.length > 5 ? ' …' : ''}`);
+      }
+      if (result.valides > 0) {
+        setSuccess(result.message);
+        setTimeout(() => setSuccess(null), 5000);
+      }
+      fetchMouvements();
+    } catch (e: any) {
+      setError(e?.message || 'Erreur lors de la validation en masse');
+    } finally {
+      setValidatingFiltre(false);
+    }
+  };
+
   const handleValidate = async (id: number) => {
     if (!window.confirm('Confirmer la validation de ce mouvement ?')) return;
     setError(null); setSuccess(null);
@@ -156,7 +215,9 @@ const Mouvements: React.FC = () => {
     try {
       const params: any = {};
       if (searchTerm) params.search = searchTerm;
+      // ✅ Mêmes filtres que la liste affichée
       if (filterChantier) params.chantier_id = filterChantier;
+      if (filterStatut) params.statut_validation = filterStatut;
       if (dateDebut) params.date_debut = dateDebut;
       if (dateFin) params.date_fin = dateFin;
       if (filterType) params.type_mouvement = filterType;
@@ -226,6 +287,16 @@ const Mouvements: React.FC = () => {
         </div>
         <div className="flex gap-2">
           <button onClick={() => navigate('/dashboard')} className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Retour</button>
+          {canEditOrDelete && (
+            <button
+              onClick={handleValidateFiltre}
+              disabled={validatingFiltre}
+              title="Valider tous les mouvements en brouillon correspondant aux filtres affichés"
+              className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center space-x-2 disabled:opacity-50"
+            >
+              <CheckCircle size={18} /><span>{validatingFiltre ? 'Validation...' : 'Valider filtre'}</span>
+            </button>
+          )}
           <button onClick={handleExport} className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">Exporter Excel</button>
           {currentUser && (
             <button onClick={() => navigate('/mouvements/nouveau')} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center space-x-2">
@@ -354,9 +425,10 @@ const Mouvements: React.FC = () => {
 
       {/* Tableau */}
       <div className="bg-white rounded-lg shadow overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Hauteur limitée + en-tête collant : la barre de défilement horizontale reste visible à l'écran */}
+        <div className="overflow-auto max-h-[65vh]">
           <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
+            <thead className="bg-gray-50 sticky top-0 z-10 shadow-sm">
               <tr>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">N° Pièce</th>
@@ -370,12 +442,13 @@ const Mouvements: React.FC = () => {
                 <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Prix Unit.</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Statut</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Utilisateur</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Commentaire</th>
                 <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Actions</th>
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
-              {loading && <tr><td colSpan={13} className="px-4 py-6 text-center text-gray-500">Chargement...</td></tr>}
-              {!loading && mouvements.length === 0 && <tr><td colSpan={13} className="px-4 py-6 text-center text-gray-500">Aucun mouvement</td></tr>}
+              {loading && <tr><td colSpan={14} className="px-4 py-6 text-center text-gray-500">Chargement...</td></tr>}
+              {!loading && mouvements.length === 0 && <tr><td colSpan={14} className="px-4 py-6 text-center text-gray-500">Aucun mouvement</td></tr>}
               {!loading && mouvements.map((m) => (
                 <tr key={m.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">{formatDate(m.date)}</td>
@@ -401,6 +474,17 @@ const Mouvements: React.FC = () => {
                     <span className={`px-2 py-1 rounded text-xs font-semibold ${statutColor(m.statut_validation)}`}>{m.statut_validation}</span>
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.utilisateur || '-'}</td>
+                  {/* ✅ Commentaire (+ tâche pour une consommation) */}
+                  <td className="px-4 py-3 text-sm text-gray-700 max-w-xs">
+                    {m.tache && (
+                      <span className="inline-block mb-1 px-2 py-0.5 rounded bg-pink-50 text-pink-800 text-xs font-medium" title="Tâche">
+                        Tâche : {m.tache}
+                      </span>
+                    )}
+                    {m.commentaire
+                      ? <p className="truncate" title={m.commentaire}>{m.commentaire}</p>
+                      : !m.tache && <span className="text-gray-400">-</span>}
+                  </td>
                   <td className="px-4 py-3 whitespace-nowrap text-right text-sm">
                     <div className="flex gap-1 justify-end">
                       <button onClick={() => { setSelectedMouvement(m); setShowDetailsModal(true); }} className="text-gray-600 hover:text-gray-900" title="Voir">
@@ -489,33 +573,7 @@ const Mouvements: React.FC = () => {
 
       {/* Modal détails */}
       {showDetailsModal && selectedMouvement && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full">
-            <div className="flex items-center justify-between p-6 border-b">
-              <h2 className="text-xl font-bold">Détails du mouvement</h2>
-              <button onClick={() => setShowDetailsModal(false)} className="text-gray-400 hover:text-gray-600"><span className="text-2xl">&times;</span></button>
-            </div>
-            <div className="p-6 space-y-2 text-sm">
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Date :</span><span>{formatDate(selectedMouvement.date)}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">N° Pièce :</span><span>{selectedMouvement.numero_bs_br_cj || '-'}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Réf. document :</span><span>{selectedMouvement.reference_document || '-'}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Chantier départ :</span><span className="text-right">{formatChantier(selectedMouvement.chantier_depart)}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Chantier arrivée :</span><span className="text-right">{formatChantier(selectedMouvement.chantier_arrivee)}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Chantier du stock :</span><span className="text-right">{formatChantier(selectedMouvement.chantier)}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Article :</span><span className="text-right">{selectedMouvement.article?.nom || '-'}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Type :</span><span>{selectedMouvement.type_mouvement}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Entrée :</span><span>{formatNumber(selectedMouvement.entree)}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Sortie :</span><span>{formatNumber(selectedMouvement.sortie)}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Prix :</span><span>{formatNumber(selectedMouvement.prix_unitaire)}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Statut :</span><span>{selectedMouvement.statut_validation}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Utilisateur :</span><span>{selectedMouvement.utilisateur || '-'}</span></div>
-              <div className="flex justify-between"><span className="font-semibold text-gray-700">Commentaire :</span><span className="text-right">{selectedMouvement.commentaire || '-'}</span></div>
-            </div>
-            <div className="flex justify-end p-6 border-t">
-              <button onClick={() => setShowDetailsModal(false)} className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Fermer</button>
-            </div>
-          </div>
-        </div>
+        <MouvementDetails mouvement={selectedMouvement} onClose={() => setShowDetailsModal(false)} />
       )}
     </div>
   );

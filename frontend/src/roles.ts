@@ -13,7 +13,7 @@ export const ROLES: Role[] = ['admin', 'RespStock', 'user', 'magasinier', 'RespC
 export const VALIDATEURS: Role[] = ['admin', 'RespStock', 'RespChantier'];
 
 // Rôles ayant accès à tous les chantiers (pas de filtrage)
-export const ROLES_ACCES_TOTAL: Role[] = ['admin', 'RespStock'];
+export const ROLES_ACCES_TOTAL: Role[] = ['admin'];
 
 // Rôles nécessitant une assignation de chantiers
 export const ROLES_AVEC_CHANTIERS: Role[] = ['magasinier', 'RespChantier'];
@@ -54,6 +54,7 @@ const MENU_ACCESS: Record<Role, MenuId[]> = {
     'couts',
     'articles',
     'chantiers',
+    'users',
   ],
   RespChantier: [
     'mouvements',

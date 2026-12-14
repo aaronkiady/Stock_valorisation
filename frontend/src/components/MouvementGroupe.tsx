@@ -23,10 +23,11 @@ interface LigneMouvement {
   fiche_manquante?: boolean;     // ✅ aucune fiche de stock trouvée sur le chantier concerné
   verification?: boolean;        // ✅ vérification en cours
   quantite_originale?: number;   // ✅ édition d'une réservation : qté déjà déduite du stock source
+  tache?: string;                // ✅ Tâche (uniquement pour une CONSOMMATION)
 }
 
 const nouvelleLigne = (): LigneMouvement => ({
-  id: generateId(), quantite: 0, prix_unitaire: 0, unite: 'unité', stock_info: null, fiche_manquante: false
+  id: generateId(), quantite: 0, prix_unitaire: 0, unite: 'unité', stock_info: null, fiche_manquante: false, tache: ''
 });
 
 const formatChantier = (c?: Chantier | null) => {
@@ -66,7 +67,7 @@ const MouvementGroupe: React.FC = () => {
   const [chantierDepartId, setChantierDepartId] = useState<number | undefined>(undefined);
   const [chantierArriveeId, setChantierArriveeId] = useState<number | undefined>(undefined);
 
-  // ✅ CONSOMMATION = fonctionne comme une SORTIE, sans chantier d'arrivée
+  // ✅ CONSOMMATION = fonctionne comme une SORTIE (arrivée optionnelle) + une tâche par ligne
   const estTypeSortie = (t: TypeMouvement) => t === 'SORTIE' || t === 'CONSOMMATION';
   const typeSortie = estTypeSortie(typeMouvement);
   const estConsommation = typeMouvement === 'CONSOMMATION';
@@ -147,9 +148,7 @@ const MouvementGroupe: React.FC = () => {
         const first = source[0];
         const type = first.type_mouvement;
         const depart = first.chantier_depart_id ?? (estTypeSortie(type) ? first.chantier_id : undefined) ?? first.stock?.chantier_id ?? undefined;
-        const arrivee = type === 'CONSOMMATION'
-          ? undefined
-          : first.chantier_arrivee_id ?? (!estTypeSortie(type) ? first.chantier_id : undefined) ?? undefined;
+        const arrivee = first.chantier_arrivee_id ?? (!estTypeSortie(type) ? first.chantier_id : undefined) ?? undefined;
 
         setDateMouvement(first.date);
         setNumeroPiece(first.numero_bs_br_cj);
@@ -173,6 +172,7 @@ const MouvementGroupe: React.FC = () => {
             ...info,
             stock_id: info.stock_id ?? m.stock_id,
             quantite_originale: type === 'RESERVATION' ? quantite : undefined,
+            tache: (m as any).tache || '',
           };
         }));
         setLignes(loadedLignes.length > 0 ? loadedLignes : [nouvelleLigne()]);
@@ -236,12 +236,6 @@ const MouvementGroupe: React.FC = () => {
     setTypeMouvement(t);
     setLignes([nouvelleLigne()]); // les articles proposés dépendent du type
 
-    if (estTypeSortie(t)) {
-      if (!estAutorise(chantierDepartId)) setChantierDepartId(undefined);
-    } else {
-      if (!estAutorise(chantierArriveeId)) setChantierArriveeId(undefined);
-    }
-    if (t === 'CONSOMMATION') setChantierArriveeId(undefined); // pas d'arrivée pour une consommation
   };
 
   const handleDepartChange = (v: number | string | undefined) => {
@@ -362,15 +356,18 @@ const MouvementGroupe: React.FC = () => {
   //          optionnel et libre pour une ENTREE
   const optionsDepart = useMemo(() => chantiersActifs
     .filter(c => c.id !== chantierArriveeId)
-    .filter(c => !typeSortie || chantiersAutorises === null || chantiersAutorises.includes(c.id))
-    .map(toOption), [chantiersActifs, chantierArriveeId, typeSortie, chantiersAutorises]);
+    .map(toOption), [chantiersActifs, chantierArriveeId]);
 
   // Arrivée : obligatoire et limitée aux chantiers autorisés pour ENTREE/RESERVATION,
   //           libre (optionnelle) pour une SORTIE, désactivée pour une CONSOMMATION
   const optionsArrivee = useMemo(() => chantiersActifs
     .filter(c => c.id !== chantierDepartId)
-    .filter(c => typeSortie || chantiersAutorises === null || chantiersAutorises.includes(c.id))
-    .map(toOption), [chantiersActifs, chantierDepartId, typeSortie, chantiersAutorises]);
+    .map(toOption), [chantiersActifs, chantierDepartId]);
+
+  // ✅ Le mouvement porte sur le stock d'un chantier non assigné à l'utilisateur → enregistrement bloqué
+  //    (ENTREE/RESERVATION : chantier d'arrivée ; SORTIE/CONSOMMATION : chantier de départ)
+  const accesRefuse = chantierOperationId !== undefined && !estAutorise(chantierOperationId);
+  const chantierOperationAffiche = chantiers.find(c => c.id === chantierOperationId);
 
   const departObligatoire = typeMouvement !== 'ENTREE';
   const arriveeObligatoire = !typeSortie;
@@ -396,7 +393,7 @@ const MouvementGroupe: React.FC = () => {
       if (!chantierArriveeId) { setError("Veuillez sélectionner l'arrivée (bénéficiaire)"); return; }
     }
     const departEffectif = chantierDepartId;
-    const arriveeEffective = estConsommation ? undefined : chantierArriveeId;
+    const arriveeEffective = chantierArriveeId;
     if (departEffectif && arriveeEffective && departEffectif === arriveeEffective) {
       setError("Le départ et l'arrivée doivent être différents"); return;
     }
@@ -449,6 +446,7 @@ const MouvementGroupe: React.FC = () => {
           entree: typeMouvement === 'ENTREE' ? l.quantite : undefined,
           sortie: typeMouvement !== 'ENTREE' ? l.quantite : undefined,
           prix_unitaire: l.prix_unitaire,
+          tache: estConsommation ? (l.tache || '').trim() : undefined,
         }))
       };
 
@@ -567,20 +565,17 @@ const MouvementGroupe: React.FC = () => {
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
                 Arrivée {typeMouvement === 'RESERVATION' ? '(bénéficiaire) ' : ''}
-                {estConsommation
-                  ? <span className="text-gray-400 font-normal">(non applicable)</span>
-                  : arriveeObligatoire ? <span className="text-red-500">*</span> : <span className="text-gray-400 font-normal">(optionnel)</span>}
+                {arriveeObligatoire ? <span className="text-red-500">*</span> : <span className="text-gray-400 font-normal">(optionnel)</span>}
               </label>
               <SearchableSelect
                 options={optionsArrivee}
-                value={estConsommation ? undefined : chantierArriveeId}
+                value={chantierArriveeId}
                 onChange={handleArriveeChange}
-                placeholder={estConsommation ? 'Aucune arrivée (consommation)' : arriveeObligatoire ? "Sélectionner l'arrivée..." : 'Aucun'}
-                allowEmpty={!arriveeObligatoire && !estConsommation}
-                disabled={isEditing || estConsommation}
+                placeholder={arriveeObligatoire ? "Sélectionner l'arrivée..." : 'Aucun'}
+                allowEmpty={!arriveeObligatoire}
+                disabled={isEditing}
               />
               {typeMouvement === 'ENTREE' && <p className="text-xs text-gray-500 mt-1">Une fiche de stock doit exister sur ce chantier pour chaque article.</p>}
-              {estConsommation && <p className="text-xs text-gray-500 mt-1">Consommation : sortie du stock de départ, sans chantier d'arrivée.</p>}
             </div>
           </div>
 
@@ -608,7 +603,7 @@ const MouvementGroupe: React.FC = () => {
             <span className="font-medium">Trajet :</span>
             <span>{formatChantier(chantierDepartAffiche)}</span>
             <ArrowRight size={14} className="text-gray-400" />
-            <span>{estConsommation ? 'Consommation (pas d\'arrivée)' : formatChantier(chantierArriveeAffiche)}</span>
+            <span>{formatChantier(chantierArriveeAffiche)}</span>
           </div>
         </div>
 
@@ -629,6 +624,7 @@ const MouvementGroupe: React.FC = () => {
                   <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase w-24">Unité</th>
                   <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase w-28">Quantité</th>
                   <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase w-32">Prix unit.</th>
+                  {estConsommation && <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase w-56">Tâches</th>}
                   <th className="px-3 py-3 text-right text-xs font-medium text-gray-500 uppercase w-20">Action</th>
                 </tr>
               </thead>
@@ -696,6 +692,18 @@ const MouvementGroupe: React.FC = () => {
                     <td className="px-3 py-2">
                       <input type="number" step="0.01" min="0.01" value={ligne.prix_unitaire || ''} onChange={(e) => updateLigne(ligne.id, { prix_unitaire: parseFloat(e.target.value) || 0 })} className="w-full px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500" disabled={typeMouvement !== 'ENTREE'} />
                     </td>
+                    {estConsommation && (
+                      <td className="px-3 py-2">
+                        <input
+                          type="text"
+                          value={ligne.tache || ''}
+                          onChange={(e) => updateLigne(ligne.id, { tache: e.target.value })}
+                          maxLength={255}
+                          placeholder="Ex : coulage dalle R+1"
+                          className="w-full px-2 py-1 border border-purple-300 rounded focus:outline-none focus:ring-2 focus:ring-purple-500"
+                        />
+                      </td>
+                    )}
                     <td className="px-3 py-2 text-right">
                       <button type="button" onClick={() => removeLigne(ligne.id)} className="text-red-600 hover:text-red-900" title="Supprimer la ligne"><Trash2 size={18} /></button>
                     </td>
@@ -713,13 +721,28 @@ const MouvementGroupe: React.FC = () => {
           </div>
         </div>
 
+        {accesRefuse && (
+          <div className="bg-red-50 border border-red-200 rounded-lg p-4 text-sm text-red-800 flex items-start">
+            <Lock className="mr-2 mt-0.5 flex-shrink-0" size={16} />
+            <span>
+              Le chantier <strong>{chantierOperationAffiche?.emplacement ? `${chantierOperationAffiche.emplacement} — ` : ''}{chantierOperationAffiche?.code}</strong>
+              {' '}({typeSortie ? 'départ' : 'arrivée'}) ne vous est pas assigné : vous pouvez consulter, mais pas enregistrer ce mouvement.
+            </span>
+          </div>
+        )}
+
         <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 text-sm text-yellow-800">
           ⚠️ Les {lignes.length} mouvement(s) seront {isEditing ? 'mis à jour' : 'créés'} en <strong>Brouillon</strong>.
         </div>
 
         <div className="flex justify-end space-x-3">
           <button type="button" onClick={() => navigate('/mouvements')} className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Annuler</button>
-          <button type="submit" disabled={saving || !chantierOperationId} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center space-x-2 disabled:opacity-50">
+          <button
+            type="submit"
+            disabled={saving || !chantierOperationId || accesRefuse}
+            title={accesRefuse ? `Le chantier ${chantierOperationAffiche?.code || ''} ne vous est pas assigné` : undefined}
+            className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-blue-600"
+          >
             <Save size={18} /><span>{saving ? 'Enregistrement...' : (isEditing ? 'Mettre à jour la pièce' : `Enregistrer ${lignes.length} mouvement(s)`)}</span>
           </button>
         </div>
