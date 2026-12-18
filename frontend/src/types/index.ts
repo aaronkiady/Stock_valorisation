@@ -51,6 +51,7 @@ export interface Stock {
   article_id: number;
   quantite_initiale: number;
   quantite_inventoriee?: number;   // ✅ Quantité inventoriée (comptage physique)
+  type_stock?: TypeStock | null;   // ✅ Inventaire / Ajustement (vide pour « Créer fiche »)
   ecart?: number;                  // ✅ Écart = Qté initiale - Qté inventoriée (0 une fois validé)
   entree?: number;
   sortie?: number;
@@ -72,11 +73,15 @@ export interface Stock {
 
 export type TypeMouvement = 'ENTREE' | 'SORTIE' | 'RESERVATION' | 'CONSOMMATION';
 
+// ✅ Type de fiche de stock
+export type TypeStock = 'Inventaire' | 'Ajustement';
+
 export interface Mouvement {
   id: number;
   date: string;
   numero_bs_br_cj: string;
   reference_document?: string | null;       // ✅ Réf. document de la fiche de stock
+  type_stock?: TypeStock | null;            // ✅ Inventaire / Ajustement : entrée générée par un « Nouveau stock »
   chantier_id?: number;
   chantier_depart_id?: number | null;       // ✅ Chantier de départ (affichage)
   chantier_arrivee_id?: number | null;      // ✅ Chantier d'arrivée (affichage)
@@ -180,6 +185,7 @@ export interface StockFormData {
   unite?: string;
   quantite_initiale: number;
   quantite_inventoriee?: number;   // ✅
+  type_stock?: TypeStock;          // ✅
   prix_unitaire?: number;
   date_inventaire?: string;
   reference_document?: string;
@@ -238,7 +244,7 @@ export interface SearchFilters {
   article_id?: number;
   date_debut?: string;
   date_fin?: string;
-  type_mouvement?: '' | TypeMouvement;
+  type_mouvement?: '' | TypeMouvement | 'INVENTAIRE' | 'AJUSTEMENT'; // ✅ + filtre par type de fiche
   utilisateur?: string;
   table_name?: string;
   action?: string;

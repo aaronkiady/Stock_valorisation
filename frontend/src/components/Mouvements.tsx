@@ -355,6 +355,10 @@ const Mouvements: React.FC = () => {
               <option value="SORTIE">Sortie</option>
               <option value="RESERVATION">Réservation</option>
               <option value="CONSOMMATION">Consommation</option>
+              <optgroup label="Nouveau stock">
+                <option value="INVENTAIRE">Inventaire</option>
+                <option value="AJUSTEMENT">Ajustement</option>
+              </optgroup>
             </select>
           </div>
 
@@ -453,7 +457,7 @@ const Mouvements: React.FC = () => {
                 <tr key={m.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">{formatDate(m.date)}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.numero_bs_br_cj || '-'}</td>
-                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.reference_document || '-'}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.numero_bs_br_cj ? '-' : (m.reference_document || '-')}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm">{renderChantierCell(m.chantier_depart)}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm">{renderChantierCell(m.chantier_arrivee)}</td>
                   <td className="px-4 py-3 text-sm text-gray-900">
@@ -466,6 +470,15 @@ const Mouvements: React.FC = () => {
                     <span className={`px-2 py-1 rounded text-xs font-semibold ${m.type_mouvement === 'ENTREE' ? 'bg-blue-100 text-blue-800' : m.type_mouvement === 'SORTIE' ? 'bg-orange-100 text-orange-800' : m.type_mouvement === 'CONSOMMATION' ? 'bg-pink-100 text-pink-800' : 'bg-purple-100 text-purple-800'}`}>
                       {m.type_mouvement}
                     </span>
+                    {/* ✅ Type de la fiche de stock */}
+                    {m.type_stock && (
+                      <span
+                        title="Entrée générée par un « Nouveau stock »"
+                        className={`block mt-1 w-fit px-2 py-0.5 rounded text-[11px] font-medium border ${m.type_stock === 'Ajustement' ? 'border-amber-300 text-amber-800 bg-amber-50' : 'border-slate-300 text-slate-700 bg-slate-50'}`}
+                      >
+                        {m.type_stock}
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-right text-gray-900">{formatNumber(m.entree)}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-right text-gray-900">{formatNumber(m.sortie)}</td>

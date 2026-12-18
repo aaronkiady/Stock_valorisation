@@ -101,16 +101,41 @@ const SearchableSelectAPI: React.FC<SearchableSelectAPIProps> = ({
   }, [debouncedSearchTerm, isOpen, searchFunction, minChars]);
 
   // Fermer quand on clique à l'extérieur
+  // ✅ SAUF si le clic est sur une barre de défilement (page ou tableau) : on peut
+  //    faire défiler avec la barre sans que la liste se ferme (comme pour les chantiers)
   useEffect(() => {
+    const clicSurBarreDefilement = (event: MouseEvent): boolean => {
+      const doc = document.documentElement;
+      // Barre de défilement de la page
+      if (event.clientX >= doc.clientWidth || event.clientY >= doc.clientHeight) return true;
+      // Barre de défilement d'un élément (ex. tableau des lignes d'articles)
+      const el = event.target as HTMLElement;
+      if (!(el instanceof HTMLElement)) return false;
+      const rect = el.getBoundingClientRect();
+      const surVerticale = el.scrollHeight > el.clientHeight && event.clientX > rect.left + el.clientLeft + el.clientWidth;
+      const surHorizontale = el.scrollWidth > el.clientWidth && event.clientY > rect.top + el.clientTop + el.clientHeight;
+      return surVerticale || surHorizontale;
+    };
+
     const handleClickOutside = (event: MouseEvent) => {
+      if (clicSurBarreDefilement(event)) return;
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
         setSearchTerm('');
       }
     };
 
+    // Échap ferme la liste
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setIsOpen(false); setSearchTerm(''); }
+    };
+
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, []);
 
   const handleSelect = (optionValue: number | undefined) => {

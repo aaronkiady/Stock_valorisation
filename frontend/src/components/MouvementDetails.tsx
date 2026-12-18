@@ -231,6 +231,13 @@ const MouvementDetails: React.FC<Props> = ({ mouvement: m, onClose }) => {
               <Ligne label="N° pièce (BS/BR/CJ)">{m.numero_bs_br_cj || '-'}</Ligne>
               <Ligne label="Réf. document">{m.reference_document || '-'}</Ligne>
               <Ligne label="N° fiche de stock">{numeroFiche != null ? `N°${String(numeroFiche).padStart(5, '0')}` : '-'}</Ligne>
+              <Ligne label="Inventaire / Ajustement">
+                {m.type_stock ? (
+                  <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${m.type_stock === 'Ajustement' ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-blue-800'}`}>
+                    {m.type_stock}
+                  </span>
+                ) : '-'}
+              </Ligne>
               <Ligne label="Pièce jointe">
                 {m.fichier_pj ? (
                   <button onClick={telechargerPj} title={m.fichier_pj} className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 hover:underline">

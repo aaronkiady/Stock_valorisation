@@ -7,6 +7,29 @@ import SearchableSelect from './SearchableSelect';
 import useDebounce from '../hooks/useDebounce';
 import { useAuth } from '../contexts/AuthContext';
 
+// ✅ Choix du type de fiche : Inventaire / Ajustement
+const ChoixTypeStock: React.FC<{ value: 'Inventaire' | 'Ajustement'; onChange: (v: 'Inventaire' | 'Ajustement') => void }> = ({ value, onChange }) => (
+  <div>
+    <label className="block text-sm font-medium text-gray-700 mb-1">Type de fiche <span className="text-red-500">*</span></label>
+    <div className="grid grid-cols-2 gap-2">
+      {(['Inventaire', 'Ajustement'] as const).map(t => (
+        <button
+          key={t}
+          type="button"
+          onClick={() => onChange(t)}
+          className={`px-3 py-2 rounded-lg border-2 text-sm font-medium transition-colors ${
+            value === t
+              ? (t === 'Ajustement' ? 'border-orange-500 bg-orange-50 text-orange-800' : 'border-blue-600 bg-blue-50 text-blue-800')
+              : 'border-gray-200 text-gray-600 hover:border-gray-300'
+          }`}
+        >
+          {t}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
 const StockComponent: React.FC = () => {
   const { user } = useAuth();
   const canValidate = user?.role === 'admin' || user?.role === 'RespStock';
@@ -46,6 +69,7 @@ const StockComponent: React.FC = () => {
     date_inventaire: new Date().toISOString().split('T')[0],
     reference_document: '',
     fichier_pj: '' as string | undefined,
+    type_stock: 'Inventaire' as 'Inventaire' | 'Ajustement', // ✅ Type de fiche
   });
 
   const [quickFormData, setQuickFormData] = useState({
@@ -215,12 +239,13 @@ const StockComponent: React.FC = () => {
         chantier_id: formData.chantier_id!,
         article_id: formData.article_id!,
         unite: formData.unite,
-        quantite_initiale: formData.quantite_initiale,
+        quantite_initiale: formData.quantite_initiale ?? 0, // 0 autorisé
         quantite_inventoriee: formData.quantite_inventoriee, // ✅ NOUVEAU
         prix_unitaire: formData.prix_unitaire,
         date_inventaire: formData.date_inventaire || undefined,
         reference_document: formData.reference_document || undefined,
         fichier_pj: formData.fichier_pj || undefined,
+        type_stock: formData.type_stock,
       };
 
       if (editingId) {
@@ -353,6 +378,7 @@ const StockComponent: React.FC = () => {
       date_inventaire: stock.date_inventaire || new Date().toISOString().split('T')[0],
       reference_document: stock.reference_document || '',
       fichier_pj: stock.fichier_pj || undefined,
+      type_stock: stock.type_stock === 'Ajustement' ? 'Ajustement' : 'Inventaire',
     });
     setShowModal(true);
   };
@@ -416,7 +442,7 @@ const StockComponent: React.FC = () => {
   };
 
   const resetForm = () => {
-    setFormData({ reference_odoo: '', chantier_id: undefined, article_id: undefined, unite: '', quantite_initiale: 0, quantite_inventoriee: 0, prix_unitaire: 0, date_inventaire: new Date().toISOString().split('T')[0], reference_document: '', fichier_pj: undefined });
+    setFormData({ reference_odoo: '', chantier_id: undefined, article_id: undefined, unite: '', quantite_initiale: 0, quantite_inventoriee: 0, prix_unitaire: 0, date_inventaire: new Date().toISOString().split('T')[0], reference_document: '', fichier_pj: undefined, type_stock: 'Inventaire' });
     setEditingId(null); setExistingStock(null); setError(null);
   };
 
@@ -522,6 +548,7 @@ const StockComponent: React.FC = () => {
             <thead className="bg-gray-50 sticky top-0 z-10 shadow-sm">
               <tr>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">N° Fiche</th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Type</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Réf. Doc</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Emplacement</th>
@@ -541,11 +568,18 @@ const StockComponent: React.FC = () => {
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
               {stocks.length === 0 ? (
-                <tr><td colSpan={14} className="px-6 py-12 text-center"><Package className="mx-auto h-12 w-12 text-gray-400" /><p className="mt-2 text-sm text-gray-500">Aucun stock enregistré</p></td></tr>
+                <tr><td colSpan={15} className="px-6 py-12 text-center"><Package className="mx-auto h-12 w-12 text-gray-400" /><p className="mt-2 text-sm text-gray-500">Aucun stock enregistré</p></td></tr>
               ) : (
                 stocks.map((stock) => (
                   <tr key={stock.id} className="hover:bg-gray-50">
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">FICHE {formatFicheNumber(stock.numero_fiche)}</td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      {stock.type_stock ? (
+                        <span className={`px-2 py-1 text-xs font-semibold rounded-full ${stock.type_stock === 'Ajustement' ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-blue-800'}`}>
+                          {stock.type_stock}
+                        </span>
+                      ) : <span className="text-gray-400 text-sm">-</span>}
+                    </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{formatDate(stock.date_inventaire)}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{stock.reference_document || '-'}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-semibold text-gray-900">{stock.chantier?.emplacement || '-'}</td>
@@ -637,6 +671,7 @@ const StockComponent: React.FC = () => {
                   <label className="block text-sm font-medium text-gray-700 mb-1"><Calendar className="inline mr-1" size={16} />Date d'inventaire</label>
                   <input type="date" value={formData.date_inventaire} onChange={(e) => setFormData({ ...formData, date_inventaire: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
+                <ChoixTypeStock value={formData.type_stock} onChange={(v) => setFormData({ ...formData, type_stock: v })} />
               </div>
 
               {/* ✅ Grille passée à 4 colonnes pour inclure la nouvelle donnée */}
@@ -647,7 +682,7 @@ const StockComponent: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Qté Initiale <span className="text-red-500">*</span></label>
-                  <input type="number" step="0.01" min="0" value={formData.quantite_initiale || ''} onChange={(e) => setFormData({ ...formData, quantite_initiale: parseFloat(e.target.value) || 0 })} className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${existingStock ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} required disabled={!!existingStock} />
+                  <input type="number" step="0.01" min="0" value={formData.quantite_initiale ?? ''} onChange={(e) => setFormData({ ...formData, quantite_initiale: e.target.value === '' ? (undefined as any) : (parseFloat(e.target.value) || 0) })} className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${existingStock ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} required disabled={!!existingStock} />
                   {existingStock && <p className="text-xs text-amber-600 mt-1">Pré-rempli.</p>}
                 </div>
                 
