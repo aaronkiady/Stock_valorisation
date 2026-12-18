@@ -149,7 +149,12 @@ def build_mouvements_query(search='', chantier_id=None, date_debut='', date_fin=
     if date_fin:
         try: query = query.filter(Mouvement.date <= datetime.strptime(date_fin, '%Y-%m-%d').date())
         except ValueError: pass
-    if type_mouvement: query = query.filter(Mouvement.type_mouvement == type_mouvement)
+    if type_mouvement:
+        # ✅ 'INVENTAIRE' / 'AJUSTEMENT' : seulement les entrées issues d'un « Nouveau stock » de ce type
+        if type_mouvement.upper() in ('INVENTAIRE', 'AJUSTEMENT'):
+            query = query.filter(Mouvement.type_stock == normaliser_type_stock(type_mouvement))
+        else:
+            query = query.filter(Mouvement.type_mouvement == type_mouvement)
     if statut_validation: query = query.filter(Mouvement.statut_validation == statut_validation)
     
     return query.order_by(Mouvement.date.desc(), Mouvement.id.desc())
@@ -173,6 +178,15 @@ def parse_import_csv(raw_bytes):
             row['_line'] = reader.line_num
             rows.append(row)
     return fieldnames, rows
+
+TYPES_STOCK = ('Inventaire', 'Ajustement')
+
+def normaliser_type_stock(valeur, defaut='Inventaire'):
+    """Renvoie 'Inventaire' ou 'Ajustement' (insensible à la casse), sinon la valeur par défaut."""
+    if not valeur: return defaut
+    for t in TYPES_STOCK:
+        if str(valeur).strip().lower() == t.lower(): return t
+    return defaut
 
 def compute_stock_statut(quantite_finale):
     if quantite_finale <= 0: return 'Rupture de stock'
@@ -248,7 +262,6 @@ def create_app(config_name=None):
                  "http://192.168.2.15:3000", "http://192.168.2.15:5880",
                  "http://192.168.2.*:3000", "http://192.168.2.*:5880",
                  "http://10.10.100.*:3000", "http://10.10.100.*:5880",
-                 "http://41.188.51.242:3000", "http://41.188.51.242:5880",
              ],
              "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
              "allow_headers": ["Content-Type", "Authorization", "X-User", "X-Requested-With"],
@@ -490,7 +503,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
     
     @app.route('/api/articles', methods=['POST'])
-    @roles_required('admin', 'RespStock')
+    @admin_required
     def create_article():
         try:
             data = request.json
@@ -609,7 +622,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
 
     @app.route('/api/chantiers', methods=['POST'])
-    @roles_required('admin', 'RespStock')
+    @admin_required
     def create_chantier():
         try:
             data = request.json
@@ -759,6 +772,7 @@ def create_app(config_name=None):
             ).first()
             
             is_quick = data.get('quick_create', False)
+            type_stock = None if is_quick else normaliser_type_stock(data.get('type_stock'))
             
             if existing:
                 if is_quick:
@@ -776,6 +790,7 @@ def create_app(config_name=None):
                 existing.date_inventaire = datetime.strptime(data['date_inventaire'], '%Y-%m-%d').date() if data.get('date_inventaire') else None
                 existing.reference_document = data.get('reference_document', existing.reference_document)
                 existing.fichier_pj = data.get('fichier_pj', existing.fichier_pj)
+                if data.get('type_stock'): existing.type_stock = type_stock
                 existing.statut_validation = 'Brouillon'
                 if existing.quantite_finale <= 0: existing.statut = 'Rupture de stock'
                 elif existing.quantite_finale <= 5: existing.statut = 'Approvisionnement URGENT!'
@@ -811,6 +826,7 @@ def create_app(config_name=None):
                 date_inventaire=date_inv, 
                 reference_document=data.get('reference_document', ''),
                 fichier_pj=data.get('fichier_pj', None), 
+                type_stock=type_stock,
                 statut_validation='Brouillon'
             )
             stock.quantite_finale = quantite_initiale
@@ -846,6 +862,7 @@ def create_app(config_name=None):
             if data.get('prix_unitaire') is not None: stock.prix_unitaire = float(data['prix_unitaire'])
             if data.get('reference_document') is not None: stock.reference_document = data['reference_document']
             if data.get('fichier_pj') is not None: stock.fichier_pj = data['fichier_pj']
+            if data.get('type_stock'): stock.type_stock = normaliser_type_stock(data['type_stock'], stock.type_stock or 'Inventaire')
             if data.get('date_inventaire') is not None:
                 try: stock.date_inventaire = datetime.strptime(data['date_inventaire'], '%Y-%m-%d').date()
                 except ValueError: pass
@@ -915,6 +932,7 @@ def create_app(config_name=None):
                 type_mouvement='ENTREE',
                 utilisateur=get_current_user(),
                 commentaire="Entrée automatique (Validation d'inventaire - quantité inventoriée)",
+                type_stock=stock.type_stock or 'Inventaire',
                 statut_validation='Validé'
             )
             db.session.add(mouvement_initial)
@@ -1653,11 +1671,11 @@ def create_app(config_name=None):
             if autorises is not None and not chantier_id:
                 query = query.filter(Stock.chantier_id.in_(autorises))
             stocks = query.all()
-            headers = ['N° Fiche', 'Réf. Odoo', 'Réf. Doc', 'Date Inventaire', 'Code Chantier', 'Chantier', 'Réf. Article', 'Article', 'Unité', 'Qté Initiale', 'Entrées', 'Sorties', 'Qté Finale', 'Prix Unitaire', 'Prix Total', 'Statut Stock', 'Statut Validation', 'PJ', 'Créé le']
+            headers = ['N° Fiche', 'Type', 'Réf. Odoo', 'Réf. Doc', 'Date Inventaire', 'Code Chantier', 'Chantier', 'Réf. Article', 'Article', 'Unité', 'Qté Initiale', 'Entrées', 'Sorties', 'Qté Finale', 'Prix Unitaire', 'Prix Total', 'Statut Stock', 'Statut Validation', 'PJ', 'Créé le']
             rows = []
             for s in stocks:
                 rows.append([
-                    s.numero_fiche, s.reference_odoo or '', s.reference_document or '',
+                    s.numero_fiche, s.type_stock or '', s.reference_odoo or '', s.reference_document or '',
                     s.date_inventaire.strftime('%d/%m/%Y') if s.date_inventaire else '',
                     s.chantier.code if s.chantier else '', s.chantier.nom if s.chantier else '',
                     s.article.reference_interne if s.article else '', s.article.nom if s.article else '', s.unite or '',
@@ -1685,7 +1703,7 @@ def create_app(config_name=None):
             
             # ✅ Export = exactement les filtres appliqués dans la liste
             mouvements = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, statut_validation).all()
-            headers = ['Date Saisie', 'Date Mouvement', 'N° BS/BR/CJ', 'Réf. Document', 'Code Chantier', 'Chantier', 'Chantier Départ', 'Chantier Arrivée', 'N° Fiche', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Tâche', 'Commentaire', 'Créé le']
+            headers = ['Date Saisie', 'Date Mouvement', 'N° BS/BR/CJ', 'Réf. Document', 'Code Chantier', 'Chantier', 'Chantier Départ', 'Chantier Arrivée', 'N° Fiche', 'Inventaire / Ajustement', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Tâche', 'Commentaire', 'Créé le']
             rows = []
             for m in mouvements:
                 depart, arrivee = m.get_chantiers_depart_arrivee()
@@ -1697,7 +1715,8 @@ def create_app(config_name=None):
                     m.chantier.code if m.chantier else '', m.chantier.nom if m.chantier else '',
                     f'{depart.code} - {depart.nom}' if depart else '',
                     f'{arrivee.code} - {arrivee.nom}' if arrivee else '',
-                    m.stock.numero_fiche if m.stock else '', m.article.reference_interne if m.article else '', m.article.nom if m.article else '',
+                    m.stock.numero_fiche if m.stock else '', m.type_stock or '',
+                    m.article.reference_interne if m.article else '', m.article.nom if m.article else '',
                     m.type_mouvement or '', _num(m.entree), _num(m.sortie), _num(m.prix_unitaire),
                     m.statut_validation or '', m.fichier_pj or '', m.utilisateur or '', m.tache or '', m.commentaire or '',
                     m.created_at.strftime('%d/%m/%Y %H:%M') if m.created_at else ''
@@ -1777,6 +1796,7 @@ def create_app(config_name=None):
 
                 stock = Stock(
                     numero_fiche=numero_fiche, reference_odoo=r.get('reference_odoo', '') or '',
+                    type_stock=normaliser_type_stock(r.get('type_stock')),
                     chantier_id=chantier.id, article_id=article.id,
                     unite=unite or article.unite_mesure or 'unité',
                     quantite_initiale=quantite_initiale, entree=0.0, sortie=0.0,

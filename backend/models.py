@@ -204,6 +204,8 @@ class Stock(db.Model):
     quantite_initiale = db.Column(db.Numeric(12, 2), default=0.0)
     # ✅ NOUVEAU CHAMP
     quantite_inventoriee = db.Column(db.Numeric(12, 2), default=0.0)
+    # ✅ Type : 'Inventaire' ou 'Ajustement' (fiche saisie dans « Nouveau stock ») ; vide pour « Créer fiche »
+    type_stock = db.Column(db.String(20), nullable=True, index=True)
     
     entree = db.Column(db.Numeric(12, 2), default=0.0)
     sortie = db.Column(db.Numeric(12, 2), default=0.0)
@@ -298,6 +300,7 @@ class Stock(db.Model):
             'unite': self.unite,
             'quantite_initiale': q_init,
             'quantite_inventoriee': q_inv,
+            'type_stock': self.type_stock,
             # ✅ Écart = Qté initiale - Qté inventoriée ; forcé à 0 une fois le stock validé
             'ecart': 0.0 if self.statut_validation == 'Validé' else q_init - q_inv,
             'entree': float(self.entree) if self.entree else 0.0,
@@ -349,6 +352,8 @@ class Mouvement(db.Model):
     utilisateur = db.Column(db.String(100))
     commentaire = db.Column(db.Text)
     tache = db.Column(db.String(255), nullable=True)  # ✅ Tâche (mouvements de type CONSOMMATION)
+    # ✅ 'Inventaire' / 'Ajustement' : uniquement pour l'entrée générée à la validation d'un « Nouveau stock »
+    type_stock = db.Column(db.String(20), nullable=True, index=True)
     
     date_saisie = db.Column(db.DateTime, default=datetime.utcnow, index=True)
     fichier_pj = db.Column(db.String(255), nullable=True)
@@ -394,6 +399,7 @@ class Mouvement(db.Model):
             'chantier_depart_id': depart.id if depart else None,
             'chantier_arrivee_id': arrivee.id if arrivee else None,
             'reference_document': self.stock.reference_document if self.stock else None,
+            'type_stock': self.type_stock,
             'stock_id': self.stock_id,
             'article_id': self.article_id,
             'entree': float(self.entree) if self.entree else None,
