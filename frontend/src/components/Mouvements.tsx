@@ -6,6 +6,19 @@ import { useAuth } from '../contexts/AuthContext';
 import MouvementDetails from './MouvementDetails';
 import { Plus, Search, Trash2, Edit2, AlertCircle, CheckCircle, X, Eye } from 'lucide-react';
 
+// ✅ Filtre « date de saisie » : date_saisie est en UTC côté serveur.
+//    On envoie minuit (heure locale) du jour de début et minuit du lendemain du jour de fin, convertis en UTC.
+const filtresSaisie = (debut: string, fin: string): { saisie_debut?: string; saisie_fin?: string } => {
+  const r: { saisie_debut?: string; saisie_fin?: string } = {};
+  if (debut) r.saisie_debut = new Date(`${debut}T00:00:00`).toISOString();
+  if (fin) {
+    const d = new Date(`${fin}T00:00:00`);
+    d.setDate(d.getDate() + 1);
+    r.saisie_fin = d.toISOString();
+  }
+  return r;
+};
+
 const Mouvements: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -36,6 +49,8 @@ const Mouvements: React.FC = () => {
   const [filterType, setFilterType] = useState('');
   const [dateDebut, setDateDebut] = useState('');
   const [dateFin, setDateFin] = useState('');
+  const [saisieDebut, setSaisieDebut] = useState(''); // ✅ filtre date de saisie
+  const [saisieFin, setSaisieFin] = useState('');
 
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -75,6 +90,7 @@ const Mouvements: React.FC = () => {
       if (filterType) params.type_mouvement = filterType;
       if (dateDebut) params.date_debut = dateDebut;
       if (dateFin) params.date_fin = dateFin;
+      Object.assign(params, filtresSaisie(saisieDebut, saisieFin));
 
       const data = await mouvementsApi.getAll(params);
       const list = Array.isArray(data) ? data : (data as any).mouvements || [];
@@ -86,7 +102,7 @@ const Mouvements: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [currentPage, searchTerm, filterChantier, filterStatut, filterType, dateDebut, dateFin]);
+  }, [currentPage, searchTerm, filterChantier, filterStatut, filterType, dateDebut, dateFin, saisieDebut, saisieFin]);
 
   useEffect(() => { fetchChantiers(); }, [fetchChantiers]);
   useEffect(() => { fetchMouvements(); }, [fetchMouvements]);
@@ -132,6 +148,7 @@ const Mouvements: React.FC = () => {
     if (filterType) filtres.type_mouvement = filterType;
     if (dateDebut) filtres.date_debut = dateDebut;
     if (dateFin) filtres.date_fin = dateFin;
+    Object.assign(filtres, filtresSaisie(saisieDebut, saisieFin));
 
     try {
       setValidatingFiltre(true);
@@ -146,6 +163,8 @@ const Mouvements: React.FC = () => {
         filterType && `type ${filterType}`,
         dateDebut && `depuis le ${new Date(dateDebut).toLocaleDateString('fr-FR')}`,
         dateFin && `jusqu'au ${new Date(dateFin).toLocaleDateString('fr-FR')}`,
+        saisieDebut && `saisi depuis le ${new Date(saisieDebut).toLocaleDateString('fr-FR')}`,
+        saisieFin && `saisi jusqu'au ${new Date(saisieFin).toLocaleDateString('fr-FR')}`,
       ].filter(Boolean).join(', ');
 
       if (!window.confirm(
@@ -221,6 +240,7 @@ const Mouvements: React.FC = () => {
       if (dateDebut) params.date_debut = dateDebut;
       if (dateFin) params.date_fin = dateFin;
       if (filterType) params.type_mouvement = filterType;
+      Object.assign(params, filtresSaisie(saisieDebut, saisieFin));
       await exportApi.mouvements(params);
       setSuccess('Export Excel généré');
       setTimeout(() => setSuccess(null), 3000);
@@ -243,6 +263,12 @@ const Mouvements: React.FC = () => {
   };
 
   const formatDate = (d?: string) => (d ? new Date(d).toLocaleDateString('fr-FR') : '-');
+  // date_saisie est stockée en UTC sans fuseau : on l'interprète en UTC pour l'afficher à l'heure locale
+  const formatDateSaisie = (d?: string | null) => {
+    if (!d) return '-';
+    const iso = /[zZ]|[+-]\d{2}:?\d{2}$/.test(d) ? d : `${d}Z`;
+    return new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  };
   const formatNumber = (n?: number | null) => n != null ? n.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) : '0';
 
   const statutColor = (s: StatutValidation) => {
@@ -377,7 +403,7 @@ const Mouvements: React.FC = () => {
           </div>
         </div>
 
-        {/* Ligne 2 : Dates et Boutons */}
+        {/* Ligne 2 : Dates du mouvement et dates de saisie */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Date mouvement (début)</label>
@@ -388,7 +414,6 @@ const Mouvements: React.FC = () => {
               className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
             />
           </div>
-
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Date mouvement (fin)</label>
             <input 
@@ -398,9 +423,29 @@ const Mouvements: React.FC = () => {
               className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
             />
           </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Date de saisie (début)</label>
+            <input 
+              type="date" 
+              value={saisieDebut} 
+              onChange={(e) => setSaisieDebut(e.target.value)} 
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Date de saisie (fin)</label>
+            <input 
+              type="date" 
+              value={saisieFin} 
+              onChange={(e) => setSaisieFin(e.target.value)} 
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" 
+            />
+          </div>
+        </div>
 
-          {/* Les boutons occupent les 2 dernières colonnes de la grille */}
-          <div className="md:col-span-2 flex justify-end space-x-3">
+        {/* Ligne 3 : Boutons */}
+        <div className="flex flex-wrap items-end">
+          <div className="w-full flex justify-end space-x-3">
             <button 
               type="button" 
               onClick={() => {
@@ -410,6 +455,8 @@ const Mouvements: React.FC = () => {
                 setFilterStatut('');
                 setDateDebut('');
                 setDateFin('');
+                setSaisieDebut('');
+                setSaisieFin('');
                 setCurrentPage(1);
               }} 
               className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 text-gray-700 font-medium transition-colors"
@@ -434,9 +481,10 @@ const Mouvements: React.FC = () => {
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-gray-50 sticky top-0 z-10 shadow-sm">
               <tr>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">N° Pièce</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. Doc</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date de saisie</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date du mouvement</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de la PJ du mouvement</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de l'inventaire/ajustement</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier départ</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier arrivée</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Article</th>
@@ -451,10 +499,11 @@ const Mouvements: React.FC = () => {
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
-              {loading && <tr><td colSpan={14} className="px-4 py-6 text-center text-gray-500">Chargement...</td></tr>}
-              {!loading && mouvements.length === 0 && <tr><td colSpan={14} className="px-4 py-6 text-center text-gray-500">Aucun mouvement</td></tr>}
+              {loading && <tr><td colSpan={15} className="px-4 py-6 text-center text-gray-500">Chargement...</td></tr>}
+              {!loading && mouvements.length === 0 && <tr><td colSpan={15} className="px-4 py-6 text-center text-gray-500">Aucun mouvement</td></tr>}
               {!loading && mouvements.map((m) => (
                 <tr key={m.id} className="hover:bg-gray-50">
+                  <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{formatDateSaisie(m.date_saisie || m.created_at)}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">{formatDate(m.date)}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.numero_bs_br_cj || '-'}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{m.numero_bs_br_cj ? '-' : (m.reference_document || '-')}</td>
@@ -467,16 +516,17 @@ const Mouvements: React.FC = () => {
                     </div>
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap">
-                    <span className={`px-2 py-1 rounded text-xs font-semibold ${m.type_mouvement === 'ENTREE' ? 'bg-blue-100 text-blue-800' : m.type_mouvement === 'SORTIE' ? 'bg-orange-100 text-orange-800' : m.type_mouvement === 'CONSOMMATION' ? 'bg-pink-100 text-pink-800' : 'bg-purple-100 text-purple-800'}`}>
-                      {m.type_mouvement}
-                    </span>
-                    {/* ✅ Type de la fiche de stock */}
-                    {m.type_stock && (
+                    {/* ✅ Entrée issue d'un « Nouveau stock » : on affiche seulement INVENTAIRE / AJUSTEMENT */}
+                    {m.type_stock ? (
                       <span
                         title="Entrée générée par un « Nouveau stock »"
-                        className={`block mt-1 w-fit px-2 py-0.5 rounded text-[11px] font-medium border ${m.type_stock === 'Ajustement' ? 'border-amber-300 text-amber-800 bg-amber-50' : 'border-slate-300 text-slate-700 bg-slate-50'}`}
+                        className={`px-2 py-1 rounded text-xs font-semibold ${m.type_stock === 'Ajustement' ? 'bg-amber-100 text-amber-800' : 'bg-teal-100 text-teal-800'}`}
                       >
-                        {m.type_stock}
+                        {m.type_stock.toUpperCase()}
+                      </span>
+                    ) : (
+                      <span className={`px-2 py-1 rounded text-xs font-semibold ${m.type_mouvement === 'ENTREE' ? 'bg-blue-100 text-blue-800' : m.type_mouvement === 'SORTIE' ? 'bg-orange-100 text-orange-800' : m.type_mouvement === 'CONSOMMATION' ? 'bg-pink-100 text-pink-800' : 'bg-purple-100 text-purple-800'}`}>
+                        {m.type_mouvement}
                       </span>
                     )}
                   </td>

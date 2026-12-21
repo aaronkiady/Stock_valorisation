@@ -66,8 +66,10 @@ const STATUTS: Record<string, { label: string; icone: React.ReactNode; classe: s
 const formatDate = (d?: string | null) =>
   d ? new Date(d).toLocaleDateString('fr-FR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' }) : '-';
 
+// Les dates/heures du serveur sont en UTC sans fuseau : on les interprète en UTC (affichage à l'heure locale)
+const enUTC = (d: string) => (/[zZ]|[+-]\d{2}:?\d{2}$/.test(d) ? d : `${d}Z`);
 const formatDateHeure = (d?: string | null) =>
-  d ? new Date(d).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-';
+  d ? new Date(enUTC(d)).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-';
 
 const formatNombre = (n?: number | null) =>
   (n ?? 0).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
@@ -152,7 +154,7 @@ const MouvementDetails: React.FC<Props> = ({ mouvement: m, onClose }) => {
               <div className={`rounded-xl p-3 shadow-md ${type.tuile}`}>{type.icone}</div>
               <div>
                 <p className="text-sm font-medium flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-md bg-orange-500 text-white text-xs font-bold uppercase tracking-wide">{type.label}</span>
+                  <span className="px-2 py-0.5 rounded-md bg-orange-500 text-white text-xs font-bold uppercase tracking-wide">{m.type_stock ? m.type_stock : type.label}</span>
                   <span className="text-blue-100">Mouvement #{m.id}</span>
                 </p>
                 <h2 className="text-2xl font-bold leading-tight">
@@ -228,8 +230,8 @@ const MouvementDetails: React.FC<Props> = ({ mouvement: m, onClose }) => {
 
             {/* Pièce et documents */}
             <Section titre="Pièce et documents" icone={<FileText size={14} />}>
-              <Ligne label="N° pièce (BS/BR/CJ)">{m.numero_bs_br_cj || '-'}</Ligne>
-              <Ligne label="Réf. document">{m.reference_document || '-'}</Ligne>
+              <Ligne label="Réf. de la PJ du mouvement">{m.numero_bs_br_cj || '-'}</Ligne>
+              <Ligne label="Réf. de l'inventaire/ajustement">{m.reference_document || '-'}</Ligne>
               <Ligne label="N° fiche de stock">{numeroFiche != null ? `N°${String(numeroFiche).padStart(5, '0')}` : '-'}</Ligne>
               <Ligne label="Inventaire / Ajustement">
                 {m.type_stock ? (

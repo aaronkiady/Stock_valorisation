@@ -244,6 +244,8 @@ export interface SearchFilters {
   article_id?: number;
   date_debut?: string;
   date_fin?: string;
+  saisie_debut?: string; // ✅ filtre date de saisie (ISO UTC ou YYYY-MM-DD)
+  saisie_fin?: string;
   type_mouvement?: '' | TypeMouvement | 'INVENTAIRE' | 'AJUSTEMENT'; // ✅ + filtre par type de fiche
   utilisateur?: string;
   table_name?: string;

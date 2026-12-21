@@ -8,6 +8,12 @@ import useDebounce from '../hooks/useDebounce';
 import { useAuth } from '../contexts/AuthContext';
 
 // ✅ Choix du type de fiche : Inventaire / Ajustement
+// ✅ Nouveau stock sur une fiche existante : valeur pré-remplie de la quantité initiale
+//    - Ajustement : quantité initiale de la fiche (celle du tableau)
+//    - Inventaire : quantité actuelle (comportement d'origine)
+const qteInitialeExistante = (existing: Stock, type?: string | null): number =>
+  type === 'Ajustement' ? (existing.quantite_initiale ?? 0) : (existing.quantite_finale ?? 0);
+
 const ChoixTypeStock: React.FC<{ value: 'Inventaire' | 'Ajustement'; onChange: (v: 'Inventaire' | 'Ajustement') => void }> = ({ value, onChange }) => (
   <div>
     <label className="block text-sm font-medium text-gray-700 mb-1">Type de fiche <span className="text-red-500">*</span></label>
@@ -71,6 +77,8 @@ const StockComponent: React.FC = () => {
     fichier_pj: '' as string | undefined,
     type_stock: 'Inventaire' as 'Inventaire' | 'Ajustement', // ✅ Type de fiche
   });
+  // ✅ Fiche existante : quantité initiale verrouillée en Inventaire, modifiable en Ajustement
+  const qteInitialeVerrouillee = !!existingStock && formData.type_stock !== 'Ajustement';
 
   const [quickFormData, setQuickFormData] = useState({
     chantier_id: undefined as number | undefined,
@@ -108,7 +116,8 @@ const StockComponent: React.FC = () => {
           setExistingStock(existing);
           setFormData(prev => ({ 
             ...prev, 
-            quantite_initiale: existing.quantite_finale, 
+            // ✅ Ajustement : quantité initiale de la fiche ; Inventaire : quantité actuelle (inchangé)
+            quantite_initiale: qteInitialeExistante(existing, prev.type_stock), 
             quantite_inventoriee: existing.quantite_inventoriee || 0, // On récupère l'existant
             unite: existing.unite || prev.unite 
           }));
@@ -651,6 +660,7 @@ const StockComponent: React.FC = () => {
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
                   <p className="text-sm text-amber-800 font-medium flex items-center"><AlertCircle className="mr-2" size={16} />Une fiche existe déjà pour cet article sur ce chantier.</p>
                   <p className="text-sm text-amber-700 mt-1">Le numéro de fiche sera conservé : <strong>FICHE DE STOCK N°{String(existingStock.numero_fiche).padStart(5, '0')}</strong></p>
+                  <p className="text-sm text-amber-700">Quantité initiale : <strong>{existingStock.quantite_initiale} {existingStock.unite}</strong></p>
                   <p className="text-sm text-amber-700">Quantité actuelle : <strong>{existingStock.quantite_finale} {existingStock.unite}</strong></p>
                 </div>
               )}
@@ -671,7 +681,15 @@ const StockComponent: React.FC = () => {
                   <label className="block text-sm font-medium text-gray-700 mb-1"><Calendar className="inline mr-1" size={16} />Date d'inventaire</label>
                   <input type="date" value={formData.date_inventaire} onChange={(e) => setFormData({ ...formData, date_inventaire: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
-                <ChoixTypeStock value={formData.type_stock} onChange={(v) => setFormData({ ...formData, type_stock: v })} />
+                <ChoixTypeStock
+                  value={formData.type_stock}
+                  onChange={(v) => setFormData(prev => ({
+                    ...prev,
+                    type_stock: v,
+                    // ✅ Fiche existante : on recalcule le pré-remplissage selon le type choisi
+                    ...(existingStock && !editingId ? { quantite_initiale: qteInitialeExistante(existingStock, v) } : {}),
+                  }))}
+                />
               </div>
 
               {/* ✅ Grille passée à 4 colonnes pour inclure la nouvelle donnée */}
@@ -682,8 +700,12 @@ const StockComponent: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Qté Initiale <span className="text-red-500">*</span></label>
-                  <input type="number" step="0.01" min="0" value={formData.quantite_initiale ?? ''} onChange={(e) => setFormData({ ...formData, quantite_initiale: e.target.value === '' ? (undefined as any) : (parseFloat(e.target.value) || 0) })} className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${existingStock ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} required disabled={!!existingStock} />
-                  {existingStock && <p className="text-xs text-amber-600 mt-1">Pré-rempli.</p>}
+                  <input type="number" step="0.01" min="0" value={formData.quantite_initiale ?? ''} onChange={(e) => setFormData({ ...formData, quantite_initiale: e.target.value === '' ? (undefined as any) : (parseFloat(e.target.value) || 0) })} className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${qteInitialeVerrouillee ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} required disabled={qteInitialeVerrouillee} />
+                  {existingStock && (
+                    <p className="text-xs text-amber-600 mt-1">
+                      Pré-rempli : {formData.type_stock === 'Ajustement' ? 'quantité initiale de la fiche (modifiable)' : 'quantité actuelle de la fiche'}.
+                    </p>
+                  )}
                 </div>
                 
                 {/* ✅ NOUVEAU CHAMP DANS LE FORMULAIRE */}

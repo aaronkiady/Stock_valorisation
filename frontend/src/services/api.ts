@@ -116,6 +116,8 @@ export const exportApi = {
     if (filters.date_fin) params.append('date_fin', filters.date_fin);
     if (filters.type_mouvement) params.append('type_mouvement', filters.type_mouvement);
     if (filters.statut_validation) params.append('statut_validation', filters.statut_validation);
+    if (filters.saisie_debut) params.append('saisie_debut', filters.saisie_debut);
+    if (filters.saisie_fin) params.append('saisie_fin', filters.saisie_fin);
     const timestamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
     const query = params.toString() ? `?${params.toString()}` : '';
     return downloadFile(`${API_BASE_URL}/mouvements/export${query}`, `mouvements_${timestamp}`);
@@ -298,6 +300,8 @@ export const mouvementsApi = {
     if (filters.statut_validation) params.append('statut_validation', filters.statut_validation);
     if (filters.date_debut) params.append('date_debut', filters.date_debut);
     if (filters.date_fin) params.append('date_fin', filters.date_fin);
+    if (filters.saisie_debut) params.append('saisie_debut', filters.saisie_debut);
+    if (filters.saisie_fin) params.append('saisie_fin', filters.saisie_fin);
     if (filters.page) params.append('page', filters.page.toString());
     if (filters.per_page) params.append('per_page', filters.per_page.toString());
     const response = await fetch(`${API_BASE_URL}/mouvements?${params}`, { headers: getHeaders() });
@@ -351,6 +355,8 @@ export const mouvementsApi = {
         statut_validation: filters.statut_validation || '',
         date_debut: filters.date_debut || '',
         date_fin: filters.date_fin || '',
+        saisie_debut: filters.saisie_debut || '',
+        saisie_fin: filters.saisie_fin || '',
       })
     });
     return handleResponse<{ message: string; valides: number; ids: number[]; erreurs: { id: number; piece: string; erreur: string }[] }>(response);
