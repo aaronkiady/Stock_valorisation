@@ -1,7 +1,7 @@
 from flask import Flask, jsonify, request, send_file, send_from_directory
 from flask_cors import CORS
 from flask_migrate import Migrate
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from functools import wraps
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -110,7 +110,32 @@ def build_stocks_query(search='', chantier_id=None, statut_validation=None, date
             
     return query.order_by(Stock.numero_fiche.desc(), Stock.id.desc())
 
-def build_mouvements_query(search='', chantier_id=None, date_debut='', date_fin='', type_mouvement='', statut_validation=''):
+def _heure_locale(dt):
+    """Datetime stocké en UTC -> texte à l'heure locale du serveur (Madagascar)."""
+    if not dt: return ''
+    return dt.replace(tzinfo=timezone.utc).astimezone().strftime('%d/%m/%Y %H:%M')
+
+
+def _parse_borne_saisie(valeur, fin=False):
+    """Borne du filtre « date de saisie » -> datetime naïf UTC (date_saisie est stockée en UTC).
+    - ISO complet (ex. 2026-12-20T21:00:00.000Z = minuit heure locale, envoyé par le frontend) : utilisé tel quel.
+    - 'YYYY-MM-DD' seul : journée UTC (fin -> lendemain 00:00, borne exclusive)."""
+    if not valeur: return None
+    v = str(valeur).strip()
+    try:
+        if len(v) == 10:
+            d = datetime.strptime(v, '%Y-%m-%d')
+            return d + timedelta(days=1) if fin else d
+        dt = datetime.fromisoformat(v.replace('Z', '+00:00'))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt
+    except ValueError:
+        return None
+
+
+def build_mouvements_query(search='', chantier_id=None, date_debut='', date_fin='', type_mouvement='', statut_validation='',
+                           saisie_debut='', saisie_fin=''):
     ChantierDepart = aliased(Chantier)
     ChantierArrivee = aliased(Chantier)
     query = Mouvement.query.join(Chantier, Mouvement.chantier_id == Chantier.id, isouter=True)\
@@ -149,6 +174,11 @@ def build_mouvements_query(search='', chantier_id=None, date_debut='', date_fin=
     if date_fin:
         try: query = query.filter(Mouvement.date <= datetime.strptime(date_fin, '%Y-%m-%d').date())
         except ValueError: pass
+    # ✅ Filtre sur la date de saisie (saisie_fin = borne exclusive : début du jour suivant)
+    borne = _parse_borne_saisie(saisie_debut)
+    if borne is not None: query = query.filter(Mouvement.date_saisie >= borne)
+    borne = _parse_borne_saisie(saisie_fin, fin=True)
+    if borne is not None: query = query.filter(Mouvement.date_saisie < borne)
     if type_mouvement:
         # ✅ 'INVENTAIRE' / 'AJUSTEMENT' : seulement les entrées issues d'un « Nouveau stock » de ce type
         if type_mouvement.upper() in ('INVENTAIRE', 'AJUSTEMENT'):
@@ -503,7 +533,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
     
     @app.route('/api/articles', methods=['POST'])
-    @admin_required
+    @roles_required('admin', 'RespStock')
     def create_article():
         try:
             data = request.json
@@ -622,7 +652,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
 
     @app.route('/api/chantiers', methods=['POST'])
-    @admin_required
+    @roles_required('admin', 'RespStock')
     def create_chantier():
         try:
             data = request.json
@@ -1038,8 +1068,11 @@ def create_app(config_name=None):
             date_fin = request.args.get('date_fin', '')
             type_mouvement = request.args.get('type_mouvement', '')
             statut_validation = request.args.get('statut_validation', '')
+            saisie_debut = request.args.get('saisie_debut', '')
+            saisie_fin = request.args.get('saisie_fin', '')
             
-            query = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, statut_validation)
+            query = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, statut_validation,
+                                           saisie_debut, saisie_fin)
 
             # ✅ Tous les utilisateurs voient tous les mouvements (lecture seule).
             #    Création / validation restent limitées aux chantiers assignés (check_chantier_access).
@@ -1458,7 +1491,10 @@ def create_app(config_name=None):
             if statut_filtre and statut_filtre != 'Brouillon':
                 return jsonify({'message': 'Aucun mouvement en brouillon dans ce filtre', 'valides': 0, 'erreurs': []}), 200
 
-            ids = [m.id for m in build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, 'Brouillon').all()]
+            saisie_debut = data.get('saisie_debut') or ''
+            saisie_fin = data.get('saisie_fin') or ''
+            ids = [m.id for m in build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, 'Brouillon',
+                                                         saisie_debut, saisie_fin).all()]
             if not ids:
                 return jsonify({'message': 'Aucun mouvement en brouillon dans ce filtre', 'valides': 0, 'erreurs': []}), 200
 
@@ -1700,15 +1736,18 @@ def create_app(config_name=None):
             date_fin = request.args.get('date_fin', '')
             type_mouvement = request.args.get('type_mouvement', '')
             statut_validation = request.args.get('statut_validation', '')
+            saisie_debut = request.args.get('saisie_debut', '')
+            saisie_fin = request.args.get('saisie_fin', '')
             
             # ✅ Export = exactement les filtres appliqués dans la liste
-            mouvements = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, statut_validation).all()
-            headers = ['Date Saisie', 'Date Mouvement', 'N° BS/BR/CJ', 'Réf. Document', 'Code Chantier', 'Chantier', 'Chantier Départ', 'Chantier Arrivée', 'N° Fiche', 'Inventaire / Ajustement', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Tâche', 'Commentaire', 'Créé le']
+            mouvements = build_mouvements_query(search, chantier_id, date_debut, date_fin, type_mouvement, statut_validation,
+                                                saisie_debut, saisie_fin).all()
+            headers = ['Date Saisie', 'Date Mouvement', 'Réf. de la PJ du mouvement', "Réf. de l'inventaire/ajustement", 'Code Chantier', 'Chantier', 'Chantier Départ', 'Chantier Arrivée', 'N° Fiche', 'Inventaire / Ajustement', 'Réf. Article', 'Article', 'Type', 'Entrée', 'Sortie', 'Prix Unitaire', 'Statut Validation', 'PJ', 'Utilisateur', 'Tâche', 'Commentaire', 'Créé le']
             rows = []
             for m in mouvements:
                 depart, arrivee = m.get_chantiers_depart_arrivee()
                 rows.append([
-                    m.date_saisie.strftime('%d/%m/%Y %H:%M') if m.date_saisie else '',
+                    _heure_locale(m.date_saisie),
                     m.date.strftime('%d/%m/%Y') if m.date else '',
                     m.numero_bs_br_cj or '',
                     (m.stock.reference_document or '') if m.stock else '',
@@ -1717,9 +1756,11 @@ def create_app(config_name=None):
                     f'{arrivee.code} - {arrivee.nom}' if arrivee else '',
                     m.stock.numero_fiche if m.stock else '', m.type_stock or '',
                     m.article.reference_interne if m.article else '', m.article.nom if m.article else '',
-                    m.type_mouvement or '', _num(m.entree), _num(m.sortie), _num(m.prix_unitaire),
+                    # ✅ INVENTAIRE / AJUSTEMENT à la place de ENTREE pour les entrées issues d'un « Nouveau stock »
+                    (m.type_stock.upper() if m.type_stock else (m.type_mouvement or '')),
+                    _num(m.entree), _num(m.sortie), _num(m.prix_unitaire),
                     m.statut_validation or '', m.fichier_pj or '', m.utilisateur or '', m.tache or '', m.commentaire or '',
-                    m.created_at.strftime('%d/%m/%Y %H:%M') if m.created_at else ''
+                    _heure_locale(m.created_at)
                 ])
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
             return export_response(headers, rows, 'Mouvements', f'mouvements_{timestamp}')
