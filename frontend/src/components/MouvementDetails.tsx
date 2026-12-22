@@ -104,7 +104,7 @@ const CarteChantier: React.FC<{ titre: string; chantier?: Chantier | null; coule
       <>
         <p className="flex items-center gap-1 text-base font-bold text-gray-900">
           <MapPin size={16} className="flex-shrink-0 text-gray-500" />
-          {chantier.emplacement || <span className="text-gray-400 font-normal italic">Emplacement non renseigné</span>}
+          {chantier.emplacement || <span className="text-gray-400 font-normal italic">Localisation non renseignée</span>}
         </p>
         <p className="mt-1 font-mono text-sm font-semibold text-gray-800">{chantier.code}</p>
         <p className="text-sm text-gray-600">{chantier.nom}</p>
@@ -261,7 +261,7 @@ const MouvementDetails: React.FC<Props> = ({ mouvement: m, onClose }) => {
               <div className={m.tache ? '' : 'md:col-span-2'}>
                 <Section titre="Commentaire" icone={<MessageSquare size={14} />}>
                   {m.commentaire
-                    ? <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed bg-gray-50 rounded-lg px-4 py-3 border border-gray-100">{m.commentaire}</p>
+                    ? <p data-casse-libre className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed bg-gray-50 rounded-lg px-4 py-3 border border-gray-100">{m.commentaire}</p>
                     : <p className="text-sm text-gray-400 italic">Aucun commentaire</p>}
                 </Section>
               </div>

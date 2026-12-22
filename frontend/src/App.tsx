@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-route
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import Login from './components/Login';
 import ProtectedRoute from './components/ProtectedRoute';
+import Majuscules from './components/Majuscules'; // ✅ affichage/saisie en majuscules sans accents
 import AuditLog from './components/AuditLog';
 import Dashboard from './components/Dashboard';
 import StockManagement from './components/Stock';
@@ -57,6 +58,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
               <button key={item.id} onClick={() => { navigate(item.path); if (window.innerWidth < 1024) setSidebarOpen(false); }} className={`flex items-center w-full px-4 py-3 text-left rounded-lg transition-colors ${isActive ? 'bg-blue-50 text-blue-600 font-semibold' : 'text-gray-700 hover:bg-gray-100'}`}>
                 <Icon className="w-5 h-5 mr-3 flex-shrink-0" />
                 <span>{item.name}</span>
+                {item.id === 'users' && <span className="ml-auto text-xs bg-purple-100 text-purple-700 px-2 py-1 rounded-full">Admin</span>}
               </button>
             );
           })}
@@ -110,11 +112,11 @@ const App: React.FC = () => {
           <Route path="/dashboard" element={<ProtectedRoute allowedRoles={['admin', 'RespStock']}><Layout><Dashboard /></Layout></ProtectedRoute>} />
 
           {/* Stock : admin, RespStock, magasinier, RespChantier, user */}
-          <Route path="/stock" element={<ProtectedRoute allowedRoles={['admin', 'RespStock', 'magasinier', 'RespChantier', 'user']}><Layout><StockManagement /></Layout></ProtectedRoute>} />
+          <Route path="/stock" element={<ProtectedRoute allowedRoles={['admin', 'RespStock', 'magasinier', 'RespChantier', 'user']}><Layout><Majuscules><StockManagement /></Majuscules></Layout></ProtectedRoute>} />
 
           {/* Mouvements : tous les rôles authentifiés */}
-          <Route path="/mouvements" element={<ProtectedRoute allowedRoles={['admin', 'RespStock', 'user', 'magasinier', 'RespChantier']}><Layout><Mouvements /></Layout></ProtectedRoute>} />
-          <Route path="/mouvements/nouveau" element={<ProtectedRoute allowedRoles={['admin', 'RespStock', 'user', 'magasinier', 'RespChantier']}><Layout><MouvementGroupe /></Layout></ProtectedRoute>} />
+          <Route path="/mouvements" element={<ProtectedRoute allowedRoles={['admin', 'RespStock', 'user', 'magasinier', 'RespChantier']}><Layout><Majuscules><Mouvements /></Majuscules></Layout></ProtectedRoute>} />
+          <Route path="/mouvements/nouveau" element={<ProtectedRoute allowedRoles={['admin', 'RespStock', 'user', 'magasinier', 'RespChantier']}><Layout><Majuscules><MouvementGroupe /></Majuscules></Layout></ProtectedRoute>} />
 
           {/* Valorisation : admin, RespStock */}
           <Route path="/valorisation" element={<ProtectedRoute allowedRoles={['admin', 'RespStock']}><Layout><ValorisationMensuelle /></Layout></ProtectedRoute>} />
@@ -123,10 +125,10 @@ const App: React.FC = () => {
           <Route path="/couts" element={<ProtectedRoute allowedRoles={['admin', 'RespStock']}><Layout><CoutsChantiers /></Layout></ProtectedRoute>} />
 
           {/* Articles : admin, RespStock */}
-          <Route path="/articles" element={<ProtectedRoute allowedRoles={['admin', 'RespStock']}><Layout><ArticleManagement /></Layout></ProtectedRoute>} />
+          <Route path="/articles" element={<ProtectedRoute allowedRoles={['admin', 'RespStock']}><Layout><Majuscules><ArticleManagement /></Majuscules></Layout></ProtectedRoute>} />
 
           {/* Chantiers : admin, RespStock */}
-          <Route path="/chantiers" element={<ProtectedRoute allowedRoles={['admin', 'RespStock']}><Layout><ChantierManagement /></Layout></ProtectedRoute>} />
+          <Route path="/chantiers" element={<ProtectedRoute allowedRoles={['admin', 'RespStock']}><Layout><Majuscules><ChantierManagement /></Majuscules></Layout></ProtectedRoute>} />
 
           {/* Utilisateurs : admin uniquement */}
           <Route path="/users" element={<ProtectedRoute allowedRoles={['admin']}><Layout><UserManagement /></Layout></ProtectedRoute>} />

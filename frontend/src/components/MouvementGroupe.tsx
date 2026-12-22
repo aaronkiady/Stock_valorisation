@@ -595,7 +595,7 @@ const MouvementGroupe: React.FC = () => {
 
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Commentaire global</label>
-            <input type="text" value={commentaire} onChange={(e) => setCommentaire(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Observation générale..." />
+            <input type="text" data-casse-libre value={commentaire} onChange={(e) => setCommentaire(e.target.value)} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="Observation générale..." />
           </div>
 
           {/* Récapitulatif du trajet */}

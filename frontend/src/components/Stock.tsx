@@ -1,20 +1,15 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Stock, Article, Chantier, StockFormData } from '../types';
 import { stocksApi, articlesApi, chantiersApi, exportApi, importApi, uploadApi } from '../services/api';
-import { Plus, Search, Trash2, Edit2, AlertCircle, Package, Download, Upload, DollarSign, CheckCircle, FileText, Calendar, X, FilePlus, Hash, ClipboardList, Lock } from 'lucide-react';
+import { Plus, Search, Trash2, Edit2, AlertCircle, Package, Download, Upload, DollarSign, CheckCircle, FileText, Calendar, X, FilePlus, Hash, Lock } from 'lucide-react';
 import SearchableSelectAPI from './SearchableSelectAPI';
 import SearchableSelect from './SearchableSelect';
 import useDebounce from '../hooks/useDebounce';
 import { useAuth } from '../contexts/AuthContext';
 
 // ✅ Choix du type de fiche : Inventaire / Ajustement
-// ✅ Nouveau stock sur une fiche existante : valeur pré-remplie de la quantité initiale
-//    - Ajustement : quantité initiale de la fiche (celle du tableau)
-//    - Inventaire : quantité actuelle (comportement d'origine)
-const qteInitialeExistante = (existing: Stock, type?: string | null): number =>
-  type === 'Ajustement' ? (existing.quantite_initiale ?? 0) : (existing.quantite_finale ?? 0);
-
-const ChoixTypeStock: React.FC<{ value: 'Inventaire' | 'Ajustement'; onChange: (v: 'Inventaire' | 'Ajustement') => void }> = ({ value, onChange }) => (
+//    L'ajustement n'est possible que sur une fiche existante (ajustementPossible)
+const ChoixTypeStock: React.FC<{ value: 'Inventaire' | 'Ajustement'; onChange: (v: 'Inventaire' | 'Ajustement') => void; ajustementPossible?: boolean }> = ({ value, onChange, ajustementPossible = true }) => (
   <div>
     <label className="block text-sm font-medium text-gray-700 mb-1">Type de fiche <span className="text-red-500">*</span></label>
     <div className="grid grid-cols-2 gap-2">
@@ -23,7 +18,9 @@ const ChoixTypeStock: React.FC<{ value: 'Inventaire' | 'Ajustement'; onChange: (
           key={t}
           type="button"
           onClick={() => onChange(t)}
-          className={`px-3 py-2 rounded-lg border-2 text-sm font-medium transition-colors ${
+          disabled={t === 'Ajustement' && !ajustementPossible}
+          title={t === 'Ajustement' && !ajustementPossible ? 'Ajustement possible uniquement sur une fiche de stock existante' : undefined}
+          className={`px-3 py-2 rounded-lg border-2 text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
             value === t
               ? (t === 'Ajustement' ? 'border-orange-500 bg-orange-50 text-orange-800' : 'border-blue-600 bg-blue-50 text-blue-800')
               : 'border-gray-200 text-gray-600 hover:border-gray-300'
@@ -33,6 +30,7 @@ const ChoixTypeStock: React.FC<{ value: 'Inventaire' | 'Ajustement'; onChange: (
         </button>
       ))}
     </div>
+    {!ajustementPossible && <p className="text-xs text-gray-500 mt-1">Ajustement : uniquement sur une fiche existante.</p>}
   </div>
 );
 
@@ -45,9 +43,8 @@ const StockComponent: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [showQuickModal, setShowQuickModal] = useState(false);
-  const [showInventaireModal, setShowInventaireModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [inventaireStock, setInventaireStock] = useState<Stock | null>(null);
+  const [editingStock, setEditingStock] = useState<Stock | null>(null); // fiche en cours de modification
   const [existingStock, setExistingStock] = useState<Stock | null>(null);
   const [checkingStock, setCheckingStock] = useState(false);
 
@@ -77,20 +74,15 @@ const StockComponent: React.FC = () => {
     fichier_pj: '' as string | undefined,
     type_stock: 'Inventaire' as 'Inventaire' | 'Ajustement', // ✅ Type de fiche
   });
-  // ✅ Fiche existante : quantité initiale verrouillée en Inventaire, modifiable en Ajustement
-  const qteInitialeVerrouillee = !!existingStock && formData.type_stock !== 'Ajustement';
+  // ✅ Fiche de référence : fiche existante (nouveau stock) ou fiche en cours de modification
+  const ficheRef: Stock | null = existingStock || editingStock;
+  const estAjustement = formData.type_stock === 'Ajustement';
 
   const [quickFormData, setQuickFormData] = useState({
     chantier_id: undefined as number | undefined,
     article_id: undefined as number | undefined,
   });
 
-  const [inventaireFormData, setInventaireFormData] = useState({
-    quantite_comptee: 0,
-    prix_unitaire: 0,
-    date_inventaire: new Date().toISOString().split('T')[0],
-    commentaire: 'Inventaire physique',
-  });
   
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -116,13 +108,16 @@ const StockComponent: React.FC = () => {
           setExistingStock(existing);
           setFormData(prev => ({ 
             ...prev, 
-            // ✅ Ajustement : quantité initiale de la fiche ; Inventaire : quantité actuelle (inchangé)
-            quantite_initiale: qteInitialeExistante(existing, prev.type_stock), 
-            quantite_inventoriee: existing.quantite_inventoriee || 0, // On récupère l'existant
+            // ✅ Qté initiale (grisée) = dernière quantité actuelle de la fiche
+            quantite_initiale: existing.quantite_finale ?? 0, 
+            // Ajustement : on part de la quantité actuelle ; Inventaire : qté inventoriée existante
+            quantite_inventoriee: prev.type_stock === 'Ajustement' ? (existing.quantite_finale ?? 0) : (existing.quantite_inventoriee || 0),
             unite: existing.unite || prev.unite 
           }));
         } catch (err) {
-          setExistingStock(null); 
+          // ✅ Pas de fiche : qté initiale = 0, et l'ajustement n'est pas possible
+          setExistingStock(null);
+          setFormData(prev => ({ ...prev, quantite_initiale: 0, type_stock: 'Inventaire' }));
         } finally {
           setCheckingStock(false);
         }
@@ -285,24 +280,6 @@ const StockComponent: React.FC = () => {
     }
   };
 
-  const handleInventaireSubmit = async (e: React.FormEvent) => {
-    e.preventDefault(); if (!inventaireStock) return;
-    setError(null); setSuccess(null);
-
-    try {
-      const response = await stocksApi.inventaire(inventaireStock.id, {
-        quantite_comptee: inventaireFormData.quantite_comptee,
-        prix_unitaire: inventaireFormData.prix_unitaire,
-        date_inventaire: inventaireFormData.date_inventaire,
-        commentaire: inventaireFormData.commentaire,
-      });
-      setSuccess(response.message || 'Inventaire enregistré avec succès');
-      loadStocks(); setShowInventaireModal(false); setInventaireStock(null); setTimeout(() => setSuccess(null), 3000);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur lors de l\'inventaire');
-    }
-  };
-
   const handleValidate = async (id: number) => {
     if (!window.confirm('Confirmer la validation de ce stock ?')) return;
     try {
@@ -372,17 +349,18 @@ const StockComponent: React.FC = () => {
 
   const handleEdit = (stock: Stock) => {
     if (stock.statut_validation === 'Validé') {
-      setError('Impossible de modifier un stock validé. Utilisez "Inventaire" pour ajuster les quantités.');
+      setError('Impossible de modifier un stock validé. Utilisez « Nouveau stock » (Inventaire ou Ajustement).');
       return;
     }
     setEditingId(stock.id);
+    setEditingStock(stock);
     setFormData({
       reference_odoo: stock.reference_odoo || '',
       chantier_id: stock.chantier_id,
       article_id: stock.article_id,
       unite: stock.unite || '',
-      quantite_initiale: stock.quantite_initiale,
-      quantite_inventoriee: stock.quantite_inventoriee || 0, // ✅ NOUVEAU
+      quantite_initiale: stock.quantite_finale ?? 0, // ✅ grisée : dernière quantité actuelle
+      quantite_inventoriee: stock.quantite_inventoriee || 0, // Inventaire : qté inventoriée / Ajustement : nouvelle qté actuelle
       prix_unitaire: stock.prix_unitaire || 0,
       date_inventaire: stock.date_inventaire || new Date().toISOString().split('T')[0],
       reference_document: stock.reference_document || '',
@@ -390,17 +368,6 @@ const StockComponent: React.FC = () => {
       type_stock: stock.type_stock === 'Ajustement' ? 'Ajustement' : 'Inventaire',
     });
     setShowModal(true);
-  };
-
-  const handleOpenInventaire = (stock: Stock) => {
-    setInventaireStock(stock);
-    setInventaireFormData({
-      quantite_comptee: stock.quantite_finale,
-      prix_unitaire: stock.prix_unitaire || 0,
-      date_inventaire: new Date().toISOString().split('T')[0],
-      commentaire: `Inventaire physique - Fiche N°${stock.numero_fiche}`,
-    });
-    setShowInventaireModal(true);
   };
 
   const handleDelete = async (id: number) => {
@@ -452,7 +419,7 @@ const StockComponent: React.FC = () => {
 
   const resetForm = () => {
     setFormData({ reference_odoo: '', chantier_id: undefined, article_id: undefined, unite: '', quantite_initiale: 0, quantite_inventoriee: 0, prix_unitaire: 0, date_inventaire: new Date().toISOString().split('T')[0], reference_document: '', fichier_pj: undefined, type_stock: 'Inventaire' });
-    setEditingId(null); setExistingStock(null); setError(null);
+    setEditingId(null); setEditingStock(null); setExistingStock(null); setError(null);
   };
 
   const stats = {
@@ -505,7 +472,7 @@ const StockComponent: React.FC = () => {
             <label className="block text-sm font-medium text-gray-700 mb-1">Recherche</label>
             <div className="relative">
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
-              <input type="text" placeholder="N° fiche, réf. document, réf. Odoo, article, chantier, emplacement..." value={localFilters.search} onChange={(e) => setLocalFilters({ ...localFilters, search: e.target.value })} className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              <input type="text" placeholder="N° fiche, réf. document, réf. Odoo, article, chantier, localisation..." value={localFilters.search} onChange={(e) => setLocalFilters({ ...localFilters, search: e.target.value })} className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
             </div>
           </div>
           <div>
@@ -560,12 +527,12 @@ const StockComponent: React.FC = () => {
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Type</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Réf. Doc</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Emplacement</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Chantier</th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Localisation</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Article</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Qté Init.</th>
                 {/* ✅ NOUVELLES COLONNES */}
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Qté Inv.</th>
+                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Qté Inv. / Ajusté</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Écart</th>
                 
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Prix Total</th>
@@ -591,8 +558,8 @@ const StockComponent: React.FC = () => {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{formatDate(stock.date_inventaire)}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{stock.reference_document || '-'}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-semibold text-gray-900">{stock.chantier?.emplacement || '-'}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{formatChantier(stock.chantier)}</td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm font-semibold text-gray-900">{stock.chantier?.emplacement || '-'}</td>
                     <td className="px-6 py-4 text-sm text-gray-900"><div><p className="font-medium">{stock.article?.nom}</p><p className="text-gray-500">{stock.article?.reference_interne}</p></div></td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-gray-600">{stock.quantite_initiale}</td>
                     
@@ -613,7 +580,6 @@ const StockComponent: React.FC = () => {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-medium text-gray-900">{stock.quantite_finale}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
-                      <button onClick={() => handleOpenInventaire(stock)} className="text-indigo-600 hover:text-indigo-900 inline-flex" title="Faire un inventaire"><ClipboardList size={18} /></button>
                       {canValidate && stock.statut_validation === 'Brouillon' && (
                         <button onClick={() => handleValidate(stock.id)} disabled={validatingId === stock.id} className="text-green-600 hover:text-green-900 inline-flex" title="Valider"><CheckCircle size={18} /></button>
                       )}
@@ -665,6 +631,42 @@ const StockComponent: React.FC = () => {
                 </div>
               )}
 
+              {/* ✅ AJUSTEMENT : informations de l'inventaire / de la fiche */}
+              {estAjustement && ficheRef && (
+                <div className="border border-orange-200 rounded-lg overflow-hidden">
+                  <div className="bg-orange-50 px-4 py-2 text-sm font-semibold text-orange-800 border-b border-orange-200">
+                    Informations de l'inventaire — FICHE DE STOCK N°{String(ficheRef.numero_fiche).padStart(5, '0')}
+                  </div>
+                  <dl className="grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2 p-4 text-sm">
+                    {([
+                      ['Article', `${ficheRef.article?.nom ?? '-'}${ficheRef.article?.reference_interne ? ` (${ficheRef.article.reference_interne})` : ''}`],
+                      ['Chantier', ficheRef.chantier ? `${ficheRef.chantier.code} - ${ficheRef.chantier.nom}` : '-'],
+                      ['Localisation', ficheRef.chantier?.emplacement || '-'],
+                      ['Type actuel', ficheRef.type_stock || '-'],
+                      ["Date d'inventaire", ficheRef.date_inventaire ? new Date(ficheRef.date_inventaire).toLocaleDateString('fr-FR') : '-'],
+                      ['Réf. document', ficheRef.reference_document || '-'],
+                      ['Réf. Odoo', ficheRef.reference_odoo || '-'],
+                      ['Qté initiale', `${ficheRef.quantite_initiale ?? 0} ${ficheRef.unite || ''}`],
+                      ['Qté actuelle', `${ficheRef.quantite_finale ?? 0} ${ficheRef.unite || ''}`],
+                      ['Entrées / Sorties', `${ficheRef.entree ?? 0} / ${ficheRef.sortie ?? 0}`],
+                      ['Prix unitaire', (ficheRef.prix_unitaire ?? 0).toLocaleString('fr-FR')],
+                      ['Prix total', (ficheRef.prix_total ?? 0).toLocaleString('fr-FR')],
+                      ['État', ficheRef.statut || '-'],
+                      ['Statut', ficheRef.statut_validation || '-'],
+                      ['PJ', ficheRef.fichier_pj || '-'],
+                    ] as [string, string][]).map(([k, v]) => (
+                      <div key={k} className="min-w-0">
+                        <dt className="text-xs text-gray-500">{k}</dt>
+                        <dd className="font-medium text-gray-900 truncate" title={v}>{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="px-4 pb-3 text-xs text-gray-600">
+                    L'ajustement modifie seulement la quantité actuelle (à la validation). La quantité initiale ne change pas et il n'y a pas d'écart.
+                  </p>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Référence Odoo</label>
@@ -683,11 +685,15 @@ const StockComponent: React.FC = () => {
                 </div>
                 <ChoixTypeStock
                   value={formData.type_stock}
+                  ajustementPossible={!!ficheRef}
                   onChange={(v) => setFormData(prev => ({
                     ...prev,
                     type_stock: v,
-                    // ✅ Fiche existante : on recalcule le pré-remplissage selon le type choisi
-                    ...(existingStock && !editingId ? { quantite_initiale: qteInitialeExistante(existingStock, v) } : {}),
+                    // ✅ Ajustement : le champ « Qté actuelle » part de la quantité actuelle de la fiche
+                    ...(v === 'Ajustement' && ficheRef && prev.type_stock !== 'Ajustement'
+                      ? { quantite_inventoriee: ficheRef.quantite_finale ?? 0 }
+                      : {}),
+                    ...(v === 'Inventaire' && prev.type_stock === 'Ajustement' ? { quantite_inventoriee: 0 } : {}),
                   }))}
                 />
               </div>
@@ -700,18 +706,32 @@ const StockComponent: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Qté Initiale <span className="text-red-500">*</span></label>
-                  <input type="number" step="0.01" min="0" value={formData.quantite_initiale ?? ''} onChange={(e) => setFormData({ ...formData, quantite_initiale: e.target.value === '' ? (undefined as any) : (parseFloat(e.target.value) || 0) })} className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${qteInitialeVerrouillee ? 'bg-gray-100 text-gray-500 cursor-not-allowed' : ''}`} required disabled={qteInitialeVerrouillee} />
-                  {existingStock && (
-                    <p className="text-xs text-amber-600 mt-1">
-                      Pré-rempli : {formData.type_stock === 'Ajustement' ? 'quantité initiale de la fiche (modifiable)' : 'quantité actuelle de la fiche'}.
-                    </p>
-                  )}
+                  {/* ✅ Toujours grisée : 0 sans fiche, sinon dernière quantité actuelle */}
+                  <input type="number" value={formData.quantite_initiale ?? 0} readOnly disabled className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-500 cursor-not-allowed" />
+                  <p className="text-xs text-gray-500 mt-1">{ficheRef ? 'Dernière qté actuelle de la fiche' : 'Nouvelle fiche : 0'}</p>
                 </div>
                 
                 {/* ✅ NOUVEAU CHAMP DANS LE FORMULAIRE */}
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Qté Inventoriée</label>
-                  <input type="number" step="0.01" min="0" value={formData.quantite_inventoriee || ''} onChange={(e) => setFormData({ ...formData, quantite_inventoriee: parseFloat(e.target.value) || 0 })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  {estAjustement ? (
+                    <>
+                      <label className="block text-sm font-medium text-orange-700 mb-1">Qté actuelle (ajustée) <span className="text-red-500">*</span></label>
+                      <input type="number" step="0.01" min="0" value={formData.quantite_inventoriee ?? ''} onChange={(e) => setFormData({ ...formData, quantite_inventoriee: e.target.value === '' ? (undefined as any) : (parseFloat(e.target.value) || 0) })} className="w-full px-3 py-2 border-2 border-orange-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 font-semibold" required />
+                      {ficheRef && (() => {
+                        const diff = Math.round(((formData.quantite_inventoriee ?? 0) - (ficheRef.quantite_finale ?? 0)) * 10000) / 10000;
+                        return (
+                          <p className={`text-xs mt-1 ${diff > 0 ? 'text-blue-700' : diff < 0 ? 'text-orange-700' : 'text-gray-500'}`}>
+                            {diff === 0 ? 'Aucun changement' : `À la validation : ${diff > 0 ? 'entrée' : 'sortie'} de ${Math.abs(diff)}`}
+                          </p>
+                        );
+                      })()}
+                    </>
+                  ) : (
+                    <>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Qté Inventoriée</label>
+                      <input type="number" step="0.01" min="0" value={formData.quantite_inventoriee || ''} onChange={(e) => setFormData({ ...formData, quantite_inventoriee: parseFloat(e.target.value) || 0 })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                    </>
+                  )}
                 </div>
 
                 <div>
@@ -767,46 +787,6 @@ const StockComponent: React.FC = () => {
       )}
 
       {/* MODAL INVENTAIRE */}
-      {showInventaireModal && inventaireStock && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-xl max-w-lg w-full">
-            <div className="flex items-center justify-between p-6 border-b bg-indigo-50">
-              <h2 className="text-xl font-bold flex items-center text-indigo-800"><ClipboardList className="mr-2" size={24} />Nouvel Inventaire</h2>
-              <button onClick={() => setShowInventaireModal(false)} className="text-gray-400 hover:text-gray-600"><span className="text-2xl">&times;</span></button>
-            </div>
-            <form onSubmit={handleInventaireSubmit} className="p-6 space-y-4">
-              <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 mb-2">
-                <p className="text-sm font-bold text-gray-800">Fiche concernée :</p>
-                <p className="text-sm text-gray-600">FICHE DE STOCK N°{String(inventaireStock.numero_fiche).padStart(5, '0')}</p>
-                <p className="text-sm text-gray-600">{inventaireStock.article?.nom} ({inventaireStock.article?.reference_interne})</p>
-                <p className="text-sm text-gray-600">Chantier : {formatChantier(inventaireStock.chantier)}</p>
-                <div className="mt-2 text-sm"><span className="font-medium text-gray-700">Quantité théorique actuelle : </span><span className="text-lg font-bold text-blue-600">{inventaireStock.quantite_finale}</span></div>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Date de l'inventaire <span className="text-red-500">*</span></label>
-                <input type="date" value={inventaireFormData.date_inventaire} onChange={(e) => setInventaireFormData({ ...inventaireFormData, date_inventaire: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" required />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Quantité réellement comptée <span className="text-red-500">*</span></label>
-                <input type="number" step="0.01" min="0" value={inventaireFormData.quantite_comptee || ''} onChange={(e) => setInventaireFormData({ ...inventaireFormData, quantite_comptee: parseFloat(e.target.value) || 0 })} className="w-full px-3 py-2 border-2 border-indigo-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-lg font-bold" required />
-                <p className="text-xs text-gray-500 mt-1">La différence sera automatiquement ajustée en entrée ou sortie.</p>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1"><DollarSign className="inline mr-1" size={16} />Prix Unitaire (MGA) <span className="text-red-500">*</span></label>
-                <input type="number" step="0.01" min="0" value={inventaireFormData.prix_unitaire || ''} onChange={(e) => setInventaireFormData({ ...inventaireFormData, prix_unitaire: parseFloat(e.target.value) || 0 })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" required />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Commentaire</label>
-                <input type="text" value={inventaireFormData.commentaire} onChange={(e) => setInventaireFormData({ ...inventaireFormData, commentaire: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Ex: Inventaire mensuel..." />
-              </div>
-              <div className="flex justify-end space-x-3 pt-4 border-t">
-                <button type="button" onClick={() => setShowInventaireModal(false)} className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Annuler</button>
-                <button type="submit" className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center space-x-2"><ClipboardList size={18} /><span>Enregistrer l'inventaire</span></button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

@@ -320,7 +320,7 @@ const ChantierManagement: React.FC = () => {
                   Client
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Emplacement
+                  Localisation
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Statut
@@ -469,7 +469,7 @@ const ChantierManagement: React.FC = () => {
                   <p className="font-medium text-gray-900">{chantierConsulte.client || '-'}</p>
                 </div>
                 <div>
-                  <p className="text-gray-500 flex items-center"><MapPin size={14} className="mr-1" />Localisaton</p>
+                  <p className="text-gray-500 flex items-center"><MapPin size={14} className="mr-1" />Localisation</p>
                   <p className="font-medium text-gray-900">{chantierConsulte.emplacement || '-'}</p>
                 </div>
                 <div>
@@ -645,7 +645,7 @@ const ChantierManagement: React.FC = () => {
                 />
               </div>
 
-              {/* ✅ NOUVEAU CHAMP EMPLACEMENT */}
+              {/* ✅ CHAMP LOCALISATION (colonne emplacement en base) */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
                   Localisation

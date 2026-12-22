@@ -292,15 +292,16 @@ const Mouvements: React.FC = () => {
     return `${c.emplacement ? c.emplacement + ' - ' : ''}${c.client ? c.client + ' - ' : ''}${c.code} - ${c.nom}`;
   };
 
-  // Affichage dans le tableau : emplacement (gras) au-dessus du code chantier, puis le nom
+  // ✅ Affichage dans le tableau : LOCALISATION - CLIENT - CODE - INTITULÉ (parties vides omises)
   const renderChantierCell = (c?: Chantier | null) => {
     if (!c) return <span className="text-gray-400">-</span>;
+    const reste = [c.client, c.code, c.nom].filter(Boolean).join(' - ');
     return (
-      <div>
-        <p className="font-bold text-gray-900">{c.emplacement || '-'}</p>
-        <p className="font-normal text-gray-700">{c.code}</p>
-        <p className="text-gray-500 text-xs">{c.nom}</p>
-      </div>
+      <span className="text-gray-800">
+        {c.emplacement && <strong className="text-gray-900">{c.emplacement}</strong>}
+        {c.emplacement && reste ? ' - ' : ''}
+        {reste}
+      </span>
     );
   };
 
@@ -349,7 +350,7 @@ const Mouvements: React.FC = () => {
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={20} />
               <input
                 type="text" 
-                placeholder="N° pièce, réf. document, article, chantier, emplacement..."
+                placeholder="N° pièce, réf. document, article, chantier, localisation..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -483,8 +484,8 @@ const Mouvements: React.FC = () => {
               <tr>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date de saisie</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date du mouvement</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de la PJ du mouvement</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de l'inventaire/ajustement</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de la pièce justificative du mvt</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de l'inv./ajust.</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier départ</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier arrivée</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Article</th>
@@ -545,7 +546,7 @@ const Mouvements: React.FC = () => {
                       </span>
                     )}
                     {m.commentaire
-                      ? <p className="truncate" title={m.commentaire}>{m.commentaire}</p>
+                      ? <p className="truncate" title={m.commentaire} data-casse-libre>{m.commentaire}</p>
                       : !m.tache && <span className="text-gray-400">-</span>}
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap text-right text-sm">
@@ -623,7 +624,7 @@ const Mouvements: React.FC = () => {
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Commentaire</label>
-                <textarea value={formData.commentaire} onChange={(e) => setFormData({ ...formData, commentaire: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                <textarea data-casse-libre value={formData.commentaire} onChange={(e) => setFormData({ ...formData, commentaire: e.target.value })} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
               </div>
               <div className="flex justify-end space-x-3 pt-4 border-t">
                 <button type="button" onClick={() => setShowEditModal(false)} className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">Annuler</button>
