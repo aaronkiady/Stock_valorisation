@@ -533,7 +533,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
     
     @app.route('/api/articles', methods=['POST'])
-    @roles_required('admin', 'RespStock')
+    @admin_required
     def create_article():
         try:
             data = request.json
@@ -542,7 +542,7 @@ def create_app(config_name=None):
             if existing: return jsonify({'error': 'Référence existe déjà'}), 400
             article = Article(
                 reference_interne=data['reference_interne'], nom=data['nom'], cout=0.0,
-                responsable=data.get('responsable', ''), unite_mesure=data.get('unite_mesure', 'unité')
+                responsable=data.get('responsable', ''), unite_mesure=data.get('unite_mesure', 'UNITE')
             )
             db.session.add(article)
             db.session.commit()
@@ -652,7 +652,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
 
     @app.route('/api/chantiers', methods=['POST'])
-    @roles_required('admin', 'RespStock')
+    @admin_required
     def create_chantier():
         try:
             data = request.json
@@ -809,8 +809,25 @@ def create_app(config_name=None):
                     return jsonify({'message': 'Une fiche existe déjà pour cet article sur ce chantier', 'stock': existing.to_dict()}), 200
                 
                 nouvelle_qte = float(data.get('quantite_initiale', 0))
-                nouvelle_qte_inv = float(data.get('quantite_inventoriee', 0))
+                nouvelle_qte_inv = float(data.get('quantite_inventoriee', 0) or 0)
                 nouveau_prix = float(data.get('prix_unitaire', 0))
+
+                if type_stock == 'Ajustement':
+                    # ✅ AJUSTEMENT : on ne touche ni à la quantité initiale ni à la quantité actuelle.
+                    #    La nouvelle quantité actuelle saisie est stockée dans quantite_inventoriee
+                    #    (colonne « Qté inv. / ajustée ») et n'est appliquée qu'à la validation.
+                    existing.quantite_inventoriee = nouvelle_qte_inv
+                    existing.prix_unitaire = nouveau_prix
+                    existing.prix_total = float(existing.quantite_finale or 0) * nouveau_prix
+                    existing.date_inventaire = datetime.strptime(data['date_inventaire'], '%Y-%m-%d').date() if data.get('date_inventaire') else existing.date_inventaire
+                    existing.reference_document = data.get('reference_document', existing.reference_document)
+                    existing.fichier_pj = data.get('fichier_pj', existing.fichier_pj)
+                    existing.type_stock = 'Ajustement'
+                    existing.statut_validation = 'Brouillon'
+                    db.session.commit()
+                    log_audit(get_current_user(), 'UPDATE', 'stocks', existing.id, new_values=existing.to_dict(include_article=False, include_chantier=False), ip_address=get_client_ip())
+                    db.session.commit()
+                    return jsonify({'message': 'Ajustement enregistré (appliqué à la validation)', 'stock': existing.to_dict()}), 200
                 
                 existing.quantite_initiale = nouvelle_qte
                 existing.quantite_inventoriee = nouvelle_qte_inv
@@ -833,6 +850,9 @@ def create_app(config_name=None):
                 db.session.commit()
                 return jsonify({'message': 'Stock mis à jour (écrasé) avec succès', 'stock': existing.to_dict()}), 200
             
+            if type_stock == 'Ajustement':
+                return jsonify({'error': "Un ajustement se fait sur une fiche de stock existante. Créez d'abord la fiche (« Créer fiche » ou inventaire)."}), 400
+
             max_fiche = db.session.query(func.max(Stock.numero_fiche)).filter(Stock.chantier_id == data['chantier_id']).scalar() or 0
             numero_fiche = int(max_fiche) + 1
             
@@ -897,7 +917,9 @@ def create_app(config_name=None):
                 try: stock.date_inventaire = datetime.strptime(data['date_inventaire'], '%Y-%m-%d').date()
                 except ValueError: pass
             
-            if data.get('quantite_initiale') is not None: stock.quantite_initiale = float(data['quantite_initiale'])
+            est_ajustement = stock.type_stock == 'Ajustement'
+            # ✅ Ajustement : la quantité initiale ne se modifie pas
+            if data.get('quantite_initiale') is not None and not est_ajustement: stock.quantite_initiale = float(data['quantite_initiale'])
             if data.get('quantite_inventoriee') is not None: stock.quantite_inventoriee = float(data['quantite_inventoriee'] or 0)
             
             if data.get('article_id') and data['article_id'] != stock.article_id:
@@ -907,7 +929,10 @@ def create_app(config_name=None):
                 chantier = db.session.get(Chantier, data['chantier_id'])
                 if chantier: stock.chantier_id = data['chantier_id']
             
-            if stock.statut_validation == 'Brouillon':
+            if est_ajustement:
+                # ✅ Ajustement en brouillon : quantité actuelle inchangée jusqu'à la validation
+                stock.prix_total = float(stock.quantite_finale or 0) * float(stock.prix_unitaire or 0)
+            elif stock.statut_validation == 'Brouillon':
                 quantite_initiale = float(stock.quantite_initiale) if stock.quantite_initiale else 0.0
                 prix_unitaire = float(stock.prix_unitaire) if stock.prix_unitaire else 0.0
                 stock.entree = 0.0
@@ -940,6 +965,37 @@ def create_app(config_name=None):
 
         qte_inventoriee = float(stock.quantite_inventoriee or 0)
         prix = float(stock.prix_unitaire or 0)
+
+        if stock.type_stock == 'Ajustement':
+            # ✅ AJUSTEMENT : la quantité saisie REMPLACE la quantité actuelle.
+            #    La quantité initiale ne change pas. Un mouvement de la différence est créé.
+            ancienne = float(stock.quantite_finale or 0)
+            nouvelle = qte_inventoriee
+            difference = round(nouvelle - ancienne, 4)
+            stock.quantite_finale = nouvelle
+            stock.quantite_inventoriee = 0
+            stock.prix_total = nouvelle * prix
+            stock.statut = compute_stock_statut(nouvelle)
+            if difference != 0:
+                db.session.add(Mouvement(
+                    date=stock.date_inventaire or datetime.utcnow().date(),
+                    numero_bs_br_cj='',
+                    chantier_id=stock.chantier_id,
+                    chantier_arrivee_id=stock.chantier_id if difference > 0 else None,
+                    chantier_depart_id=stock.chantier_id if difference < 0 else None,
+                    stock_id=stock.id,
+                    article_id=stock.article_id,
+                    entree=difference if difference > 0 else None,
+                    sortie=-difference if difference < 0 else None,
+                    prix_unitaire=stock.prix_unitaire,
+                    type_mouvement='ENTREE' if difference > 0 else 'SORTIE',
+                    utilisateur=get_current_user(),
+                    commentaire=f"Ajustement automatique : quantité actuelle {ancienne:g} → {nouvelle:g}",
+                    type_stock='Ajustement',
+                    statut_validation='Validé'
+                ))
+            return stock.article
+
         # ✅ La quantité inventoriée devient la quantité initiale ET la quantité actuelle,
         #    puis la quantité inventoriée est remise à 0
         stock.quantite_initiale = qte_inventoriee
@@ -1565,7 +1621,7 @@ def create_app(config_name=None):
                 try:
                     chantier_id = mvt.get('chantier_id')
                     article_id = mvt.get('article_id')
-                    unite_saisie = mvt.get('unite', 'unité')
+                    unite_saisie = mvt.get('unite', 'UNITE')
 
                     if not chantier_id or not article_id:
                         erreurs.append({'ligne': idx + 1, 'erreur': 'chantier_id et article_id requis'}); continue
@@ -1839,7 +1895,7 @@ def create_app(config_name=None):
                     numero_fiche=numero_fiche, reference_odoo=r.get('reference_odoo', '') or '',
                     type_stock=normaliser_type_stock(r.get('type_stock')),
                     chantier_id=chantier.id, article_id=article.id,
-                    unite=unite or article.unite_mesure or 'unité',
+                    unite=unite or article.unite_mesure or 'UNITE',
                     quantite_initiale=quantite_initiale, entree=0.0, sortie=0.0,
                     quantite_finale=quantite_initiale, prix_unitaire=prix_initial,
                     prix_total=prix_total, statut=compute_stock_statut(quantite_initiale),

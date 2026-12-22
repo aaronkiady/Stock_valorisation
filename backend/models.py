@@ -83,7 +83,7 @@ class Article(db.Model):
     nom = db.Column(db.String(255), nullable=False)
     cout = db.Column(db.Numeric(12, 2), default=0.0)
     responsable = db.Column(db.String(100))
-    unite_mesure = db.Column(db.String(50), default='unité')
+    unite_mesure = db.Column(db.String(50), default='UNITE')
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     
@@ -301,8 +301,8 @@ class Stock(db.Model):
             'quantite_initiale': q_init,
             'quantite_inventoriee': q_inv,
             'type_stock': self.type_stock,
-            # ✅ Écart = Qté initiale - Qté inventoriée ; forcé à 0 une fois le stock validé
-            'ecart': 0.0 if self.statut_validation == 'Validé' else q_init - q_inv,
+            # ✅ Écart = Qté initiale - Qté inventoriée ; 0 une fois validé, et toujours 0 pour un ajustement
+            'ecart': 0.0 if (self.statut_validation == 'Validé' or self.type_stock == 'Ajustement') else q_init - q_inv,
             'entree': float(self.entree) if self.entree else 0.0,
             'sortie': float(self.sortie) if self.sortie else 0.0,
             'quantite_finale': float(self.quantite_finale) if self.quantite_finale else 0.0,
@@ -532,3 +532,53 @@ def get_mouvement_statistics():
     except Exception as e:
         print(f"Erreur lors du calcul des statistiques de mouvements: {e}")
         return {'total_entrees': 0.0, 'total_sorties': 0.0, 'total_mouvements': 0}
+
+# ==================================================================
+# ✅ MAJUSCULES SANS ACCENTS (articles, chantiers, stocks, mouvements)
+#    é → E, ç → C, œ → OE ... ; ponctuation conservée ; autres caractères
+#    spéciaux non ASCII supprimés. Les commentaires gardent leur casse.
+#    Même règle que frontend/src/utils/majuscules.ts
+# ==================================================================
+import unicodedata
+from sqlalchemy import event
+
+_LIGATURES = {'œ': 'oe', 'Œ': 'OE', 'æ': 'ae', 'Æ': 'AE', 'ß': 'SS', 'ø': 'o', 'Ø': 'O',
+              'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D'}
+_PONCTUATION = {'\u2018': "'", '\u2019': "'", '\u201A': "'", '\u2032': "'",
+                '\u201C': '"', '\u201D': '"', '\u201E': '"', '\u00AB': '"', '\u00BB': '"',
+                '\u2013': '-', '\u2014': '-', '\u2212': '-', '\u2026': '...',
+                '\u00A0': ' ', '\u202F': ' ', '\u2009': ' ', '\u00D7': 'X'}
+
+
+def normaliser_majuscules(valeur):
+    """Texte -> MAJUSCULES sans accents ni caractères spéciaux (ponctuation ASCII conservée)."""
+    if valeur is None or not isinstance(valeur, str):
+        return valeur
+    texte = ''.join(_PONCTUATION.get(c, _LIGATURES.get(c, c)) for c in valeur)
+    texte = unicodedata.normalize('NFKD', texte)
+    texte = ''.join(c for c in texte if not unicodedata.combining(c))
+    texte = texte.upper()
+    return ''.join(c for c in texte if 32 <= ord(c) <= 126 or c in '\n\r\t')
+
+
+# Champs texte mis en majuscules (PAS les commentaires, fichiers, statuts/types internes, utilisateur)
+CHAMPS_MAJUSCULES = {
+    Article: ('reference_interne', 'nom', 'responsable', 'unite_mesure'),
+    Chantier: ('code', 'nom', 'client', 'emplacement'),
+    Stock: ('reference_odoo', 'unite', 'reference_document'),
+    Mouvement: ('numero_bs_br_cj', 'tache'),
+}
+
+
+def _appliquer_majuscules(mapper, connection, target):
+    for champ in CHAMPS_MAJUSCULES.get(type(target), ()):
+        valeur = getattr(target, champ, None)
+        if isinstance(valeur, str):
+            nouvelle = normaliser_majuscules(valeur)
+            if nouvelle != valeur:
+                setattr(target, champ, nouvelle)
+
+
+for _modele in CHAMPS_MAJUSCULES:
+    event.listen(_modele, 'before_insert', _appliquer_majuscules)
+    event.listen(_modele, 'before_update', _appliquer_majuscules)
