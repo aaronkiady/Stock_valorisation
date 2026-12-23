@@ -533,7 +533,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
     
     @app.route('/api/articles', methods=['POST'])
-    @admin_required
+    @roles_required('admin', 'RespStock')
     def create_article():
         try:
             data = request.json
@@ -652,7 +652,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
 
     @app.route('/api/chantiers', methods=['POST'])
-    @admin_required
+    @roles_required('admin', 'RespStock')
     def create_chantier():
         try:
             data = request.json
