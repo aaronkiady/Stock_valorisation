@@ -292,17 +292,11 @@ const Mouvements: React.FC = () => {
     return `${c.emplacement ? c.emplacement + ' - ' : ''}${c.client ? c.client + ' - ' : ''}${c.code} - ${c.nom}`;
   };
 
-  // ✅ Affichage dans le tableau : LOCALISATION - CLIENT - CODE - INTITULÉ (parties vides omises)
+  // ✅ Affichage dans le tableau : CLIENT - CODE - NOM - LOCALISATION (parties vides omises)
   const renderChantierCell = (c?: Chantier | null) => {
     if (!c) return <span className="text-gray-400">-</span>;
-    const reste = [c.client, c.code, c.nom].filter(Boolean).join(' - ');
-    return (
-      <span className="text-gray-800">
-        {c.emplacement && <strong className="text-gray-900">{c.emplacement}</strong>}
-        {c.emplacement && reste ? ' - ' : ''}
-        {reste}
-      </span>
-    );
+    const texte = [c.client, c.code, c.nom, c.emplacement].filter(Boolean).join(' - ');
+    return <span className="text-gray-800">{texte || '-'}</span>;
   };
 
   return (
@@ -378,11 +372,13 @@ const Mouvements: React.FC = () => {
               className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="">Tous les types</option>
-              <option value="ENTREE">Entrée</option>
-              <option value="SORTIE">Sortie</option>
-              <option value="RESERVATION">Réservation</option>
-              <option value="CONSOMMATION">Consommation</option>
-              <optgroup label="Nouveau stock">
+              <optgroup label="Mouvement">
+                <option value="ENTREE">Entrée</option>
+                <option value="SORTIE">Sortie</option>
+                <option value="RESERVATION">Réservation</option>
+                <option value="CONSOMMATION">Consommation</option>
+              </optgroup>
+              <optgroup label="Stock">
                 <option value="INVENTAIRE">Inventaire</option>
                 <option value="AJUSTEMENT">Ajustement</option>
               </optgroup>
@@ -484,7 +480,7 @@ const Mouvements: React.FC = () => {
               <tr>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date de saisie</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Date du mouvement</th>
-                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de la pièce justificative du mvt</th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. P. Justif</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Réf. de l'inv./ajust.</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier départ</th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Chantier arrivée</th>

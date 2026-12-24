@@ -12,7 +12,7 @@ import { majusculesAffichage, majusculesSaisie } from '../utils/majuscules';
 // ==================================================================
 
 const ATTR_LIBRE = 'data-casse-libre';
-const ATTRIBUTS_TEXTE = ['placeholder', 'title'] as const;
+const ATTRIBUTS_TEXTE = ['placeholder', 'title', 'label'] as const; // label : <optgroup>
 const BALISES_IGNOREES = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'NOSCRIPT']);
 const TYPES_INPUT_TEXTE = new Set(['', 'text', 'search', 'tel', 'url']);
 
