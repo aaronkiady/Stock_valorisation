@@ -292,6 +292,7 @@ def create_app(config_name=None):
                  "http://192.168.2.15:3000", "http://192.168.2.15:5880",
                  "http://192.168.2.*:3000", "http://192.168.2.*:5880",
                  "http://10.10.100.*:3000", "http://10.10.100.*:5880",
+                 "http://41.188.51.242:3000", "http://41.188.51.242:5880",
              ],
              "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
              "allow_headers": ["Content-Type", "Authorization", "X-User", "X-Requested-With"],
@@ -533,7 +534,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
     
     @app.route('/api/articles', methods=['POST'])
-    @roles_required('admin', 'RespStock')
+    @admin_required
     def create_article():
         try:
             data = request.json
@@ -652,7 +653,7 @@ def create_app(config_name=None):
             return jsonify({'error': str(e)}), 500
 
     @app.route('/api/chantiers', methods=['POST'])
-    @roles_required('admin', 'RespStock')
+    @admin_required
     def create_chantier():
         try:
             data = request.json
@@ -877,8 +878,12 @@ def create_app(config_name=None):
                 reference_document=data.get('reference_document', ''),
                 fichier_pj=data.get('fichier_pj', None), 
                 type_stock=type_stock,
-                statut_validation='Brouillon'
+                # ✅ « Créer fiche » : fiche vide, validée d'office (pas besoin de validation)
+                statut_validation='Validé' if is_quick else 'Brouillon'
             )
+            if is_quick:
+                stock.validateur_id = request.current_user.id
+                stock.date_validation = datetime.utcnow()
             stock.quantite_finale = quantite_initiale
             stock.prix_total = quantite_initiale * prix_initial
             if stock.quantite_finale <= 0: stock.statut = 'Rupture de stock'
